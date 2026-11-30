@@ -128,6 +128,20 @@ npx supabase functions deploy approve-user --project-ref gxawhrkctjhneasimoek --
 
 Expected result: `Deployed Functions on project gxawhrkctjhneasimoek` for each.
 
+**Guided lessons (added in the tutor upgrade, Phase 1).** Three more functions
+power the new Lesson tab. They need no new secrets or migrations and use the
+same approval check and monthly AI budget as the others:
+
+```powershell
+npx supabase functions deploy generate-lesson --project-ref gxawhrkctjhneasimoek
+npx supabase functions deploy evaluate-answer --project-ref gxawhrkctjhneasimoek
+npx supabase functions deploy tutor-turn --project-ref gxawhrkctjhneasimoek
+```
+
+Until they are deployed, the app still works: the lesson warm-up runs, the
+rest of a guided lesson shows a "could not be prepared" message with Retry,
+and Quick quiz is unaffected.
+
 If a function reports the project is `INACTIVE`, resume the project in the
 dashboard first.
 

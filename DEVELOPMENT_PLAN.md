@@ -1,0 +1,510 @@
+# Development Plan — Adaptive Language Tutor Upgrade
+
+Living document. Update at the end of every phase so work can resume in a new
+conversation without losing context. The full product brief (Hebrew) was given
+in the Phase 0 conversation on 2026-11-30; its requirements are summarised in
+§5 and the phase plan in §6.
+
+| Phase | Status | Approved |
+| --- | --- | --- |
+| 0 — Project analysis | **Done** (2026-11-30) | — |
+| 1 — Lesson engine MVP | **Implemented and deployed** (2026-11-30); awaiting your test | ☑ (started 2026-11-30) |
+| 2 — Learner model & adaptivity | Not started | ☐ |
+| 3 — Progress tab & navigation | Not started | ☐ |
+| 4 — Audio & AI tutor | Not started | ☐ |
+| 5 — Curriculum & personalisation | Not started | ☐ |
+| 6 — Multi-user readiness | Not started | ☐ |
+
+Workflow rules (from the brief): one phase at a time; short plan before each
+phase; reuse existing code; no broad refactors; never harm the flashcard
+engine; never delete libraries/words/history; additive DB migrations only, with
+rollback notes; tests for new logic + regression run; report at end of phase;
+**do not start the next phase without explicit approval.**
+
+---
+
+## 1. What the app is today (Phase 0 findings)
+
+### Stack and runtime
+
+- Expo **SDK 54** (`expo ~54.0.36`), React Native 0.81, React 19.1, TypeScript.
+  Runs on iPhone through **Expo Go** and as a responsive website
+  (react-native-web, deployed to Netlify) from one codebase.
+- `AGENTS.md` says to read the **Expo v56** docs before writing code, but the
+  project is on SDK 54. See risk R1.
+- Backend: Supabase (auth, Postgres, Edge Functions in Deno). All OpenAI calls
+  go through Edge Functions; the API key never reaches the client.
+- Tests: `npm run test:learning` — Node's built-in test runner with
+  `--experimental-strip-types`, pure modules only. **74/74 pass** at Phase 0.
+  No component/UI tests. `npm run typecheck` needs `node_modules` (not
+  installed in this worktree; the main checkout has them).
+
+### Code layout
+
+| Area | Files | Notes |
+| --- | --- | --- |
+| Entry | `App.tsx` → `AuthGate` → `src/AppV5.tsx` | |
+| Whole UI + state | `src/AppV5.tsx` (**4,808 lines**) | All four tabs, all state, lesson flow, media, backup. Monolith. |
+| Flashcard scheduling | `src/lib/learning.ts` | SM-2-style: 4 grades, ease, streak, interval cap 90d, `practiceWeight`, `buildPracticeQueue`, `cardStrength`, `normalizeAnswer`, `summarizeLessonOutcomes`. Well tested. |
+| Engagement | `src/lib/engagement.ts` | XP, streak, `DAILY_GOAL = 10` units, 365-day history, calendar, milestones. |
+| Sync | `src/lib/cloudSync.ts`, `useCloudSync.ts`, `syncDecision.ts` | Two jsonb documents (`library`, `activity`) in `public.user_state`, last-write-wins per document, conflict dialog on first sign-in. |
+| AI client | `src/lib/aiFunctions.ts` | `invokeFunction` with timeouts and readable errors. |
+| Platform shims | `src/platform/*` (+ `.web.ts`) | Audio recording, speech cache, pickers, backup. |
+| UI kit | `src/ui/*` | `AppShell` (tab bar / sidebar), dialogs, `MasteryRing`, calendar, breakpoints. |
+| Edge Functions | `supabase/functions/*` | `analyze-learning-material`, `generate-themed-deck`, `evaluate-translation`, `pronunciation-feedback`, `synthesize-speech`, `approve-user`, `notify-signup`. |
+| Shared server | `_shared/openai.ts`, `auth.ts`, `pricing.ts`, `costMath.ts`, `cors.ts` | Responses API with strict `json_schema`, upstream timeout, per-user spend reservation/commit/refund. |
+
+### Data model (local + synced)
+
+```
+LibraryState v5 { motherTongue, languages[ { id, name, speechLocale,
+  decks[ { id, name, cards[ Flashcard ] } ] } ], selectedLanguageId, selectedDeckId }
+Flashcard { id, term, translation, example, exampleTranslation,
+  known, missed, streak, ease, intervalDays, nextReviewAt }
+ActivityState { totalXp, todayXp, streakDays, lastActiveDate, todayDate,
+  todayProgress, lessonsCompleted, perfectLessons, history{date:units} }
+```
+
+- AsyncStorage keys: `language-learning/library/v5`, `.../activity/v1`,
+  `.../review-direction/v1`, `.../sync/v1`; legacy v1–v4 keys are still read
+  for migration (`normalizeLibrary`, `normalizeCard`).
+- Supabase: `profiles` (approval, monthly budget), `ai_usage` / spend
+  functions, `user_state`. `schema.sql` has unused legacy `flashcards` /
+  `card_reviews` tables.
+- Backup: JSON share (iOS) / file download + restore (web).
+
+### The four tabs, as actually implemented
+
+- **Today** (`renderLibrary`): greeting, daily goal + streak, "Start a lesson",
+  Quick review flashcards (4 grades, both directions, edit/delete in place),
+  deck browser with search ("All cards"), mastery rings, practice calendar,
+  milestones, library management (languages, decks, rename/delete, **AI deck
+  from a goal**), backup/restore. The "Add cards" button just navigates to the
+  Add tab.
+- **Lesson** (`renderLesson`): picks up to 10 random cards from the selected
+  deck, makes ≤10 translation questions in both directions, checks locally
+  (`isLocallyAcceptableAnswer`) and falls back to the `evaluate-translation`
+  AI call; "count my answer as correct", "I don't know", retry mistakes; then a
+  speaking stage (TTS playback, record, transcript-based feedback). On
+  completion it **writes to card scheduling** (`summarizeLessonOutcomes` →
+  `good`/`again`) and awards XP. Lesson state is React state only — **it is
+  not persisted and cannot be resumed.**
+- **Add** (`renderAdd`): manual card form (term, translation, optional example
+  + translation) with a destination selector. This is the only manual
+  add-card form in the app.
+- **AI** (`renderAi`, "AI studio"): two workspaces — *Create cards* (paste
+  text in full-text or pairs mode, photo, camera, PDF → preview → choose →
+  save) and *Speaking* (choose sentence, listen, record or type, get
+  feedback). Shows remaining monthly budget.
+  **There is no free chat with the model today.** The brief assumes one
+  exists; it has to be built (planned for Phase 4, reusing the Phase 1 tutor
+  conversation function).
+
+### AI connection
+
+- OpenAI Responses API, default text model `gpt-5.4-mini`
+  (`OPENAI_TEXT_MODEL`), transcription `gpt-4o-transcribe`, TTS
+  `gpt-4o-mini-tts` voice `marin` (flagged as deprecated in the July audit).
+- Every function: approval check → spend reservation → OpenAI call with
+  strict JSON schema → record actual cost, or refund if never dispatched.
+- Budget: $0.50/month per non-owner account, owner exempt. A call reserves a
+  flat provisional amount first, so the number of calls per month for a
+  non-owner is limited — relevant to multi-call lessons (Phase 6).
+- Client timeouts 20–60 s; no automatic retries (deliberate, calls are paid).
+
+### What can be reused directly
+
+| Need in the brief | Existing piece |
+| --- | --- |
+| Answer normalisation (accents, diacritics, punctuation) | `normalizeAnswer`, `isLocallyAcceptableAnswer` |
+| Weak words for warm-up / 20% reinforcement | `cardStrength`, `practiceWeight`, `ease`, `streak` |
+| Structured AI generation + cost control | Edge Function pattern + `_shared/*` |
+| Semantic answer checking | `evaluate-translation` (extend into a richer evaluator) |
+| Listening in lessons | `synthesize-speech` + `speechCache` (works today) |
+| Speaking practice | recorder + `pronunciation-feedback` |
+| Adding words from a lesson to the deck | `saveGeneratedCards` / card shape |
+| Daily progress, XP, streak | `engagement.ts` (`recordActivity`) |
+| Persistence + cross-device sync | AsyncStorage + `user_state` pattern |
+| Responsive layout | `AppShell`, `useResponsiveLayout`, columns |
+
+---
+
+## 2. Gap analysis against the brief
+
+| Brief area | Status | Gap |
+| --- | --- | --- |
+| Spaced repetition | **Exists, good** | Keep untouched. |
+| Lesson around a communicative goal, 6 stages | Missing | Current lesson is a translation quiz. |
+| Comprehensible input with tap-to-gloss | Missing | |
+| Grammar focus | Missing | |
+| Varied exercises (MCQ, cloze, word order, error correction…) | Missing | Only free-text translation. |
+| Real-life task with AI conversation | Missing | No chat function at all. |
+| Lesson summary + add new words | Partial | Results list exists; no learning summary. |
+| Resume interrupted lesson | Missing | |
+| Saved generated lessons | Missing | |
+| Learner model (profile, skills, grammar, vocab knowledge types) | Missing | Only per-card SRS counters. |
+| Error tracking | Missing | Wrong answers are not stored. |
+| Difficulty controller | Missing | |
+| Curriculum / CEFR / can-do map | Missing | |
+| Interests and goals | Missing | |
+| Progress tab | Missing | Some progress lives in Today (calendar, milestones, mastery). |
+| AI tutor chat | Missing | |
+| Effectiveness data (7/30-day retention, hints, durations, ratings) | Missing | |
+| Multi-user / multi-language | **Foundation exists** | Accounts, RLS, per-user budget, language folders. |
+
+---
+
+## 3. Risks, constraints, dependencies
+
+- **R1 — Expo version.** Project is SDK 54; `AGENTS.md` points at v56 docs.
+  Expo Go from the App Store only runs the SDK it was built for, so an Expo Go
+  update can stop the app opening on the iPhone. An SDK upgrade is its own
+  task (not part of any phase here). Until decided: write code compatible with
+  SDK 54, check the v56 docs for anything we touch so we do not add APIs that
+  will break on upgrade.
+- **R2 — Monolith.** `AppV5.tsx` is 4.8k lines. Building the lesson engine
+  inside it would make it unmanageable. New features go into new modules; the
+  monolith only gets a thin hook-in. No broad refactor of existing screens.
+- **R3 — Lesson ↔ flashcard double counting.** Lessons currently update card
+  scheduling. The new engine must decide what (if anything) feeds SRS
+  (decision D1).
+- **R4 — Sync shape.** Sync is whole-document last-write-wins. Putting lesson
+  history / learner model into the `library` document would bloat every sync
+  and couple unrelated conflicts. New data belongs in separate documents
+  (additive column(s) on `user_state`).
+- **R5 — Latency.** One full-lesson generation with a mid-size model may take
+  15–40 s. Mitigation: generate the next lesson in the background after the
+  current one ends, cache generated lessons, show stage 1 (warm-up, built
+  locally from cards) while content generates.
+- **R6 — Cost.** A lesson = 1 generation + several evaluation calls + ~4–8
+  tutor turns. Owner is exempt; for others the flat per-call reservation
+  limits lessons per month. Batch evaluations where possible; evaluate locally
+  first. Revisit in Phase 6.
+- **R7 — Linguistic accuracy.** AI-generated Greek can be wrong. Deterministic
+  validation catches structure, not grammar. Keep a "report a problem" path
+  and the existing "count my answer as correct" override.
+- **R8 — Pronunciation.** Feedback is transcript-based; must not be presented
+  as phoneme-level assessment (already noted in the audit).
+- **R9 — TTS model deprecation** (from the audit) — affects Phase 4 listening.
+- **R10 — Edge Function deploy.** New functions must be deployed with the
+  Supabase CLI (`DEPLOYMENT.md`); the app must degrade gracefully when a
+  function is not deployed or AI is unavailable (offline lesson fallback).
+
+---
+
+## 4. Architecture proposal
+
+Keep the learning logic in the client as **pure, tested TypeScript**; use the
+LLM only to *generate content* and *judge free-form answers*.
+
+```
+src/tutor/
+  types.ts            Lesson, Stage, Exercise (discriminated union), Attempt, ErrorRecord
+  curriculum/         Per-language data, not code: goals (can-do), grammar topics, CEFR level
+    greek.ts          A1–A2 first; other languages fall back to generic goals
+    generic.ts
+  planner.ts          Pure: picks goal, target words (70/20/10), grammar point, exercise mix
+  validator.ts        Pure: schema/shape, MCQ answer ∈ options, word-order tokens,
+                      cloze blank present, known-word coverage estimate, length limits
+  evaluator.ts        Local first (normalise, typo distance, alternatives) → AI fallback
+  store.ts            AsyncStorage: cached lessons, in-progress state (resume), history, errors
+  (Phase 2) learnerModel.ts, difficulty.ts
+src/tutor/ui/
+  LessonFlow.tsx      Stage router + progress bar + pause/resume/skip
+  stages/*.tsx        Warmup, Input, Focus, Practice, Task, Summary
+  exercises/*.tsx     One component per exercise type
+supabase/functions/
+  generate-lesson/    Planner brief in → lesson JSON out (strict json_schema)
+  evaluate-answer/    Generalised evaluator: verdict category + feedback (batchable)
+  tutor-turn/         One turn of the real-life task conversation (+ end-of-task feedback)
+```
+
+Why this split: the brief's Learner Model / Curriculum Manager / Lesson
+Planner / Validator / Assessment components all become pure modules that can
+be unit-tested with the existing Node test runner, while the LLM sees a small,
+explicit brief. It also keeps each Edge Function single-purpose like the
+existing ones.
+
+### Suggested improvements over the brief
+
+1. **Gloss from generation, not per tap.** Have `generate-lesson` return a
+   glossary (surface form → lemma, translation, short note) for the input
+   text. Tap-to-translate then costs zero extra calls and works offline.
+2. **Warm-up built locally.** Stage 1 is assembled from existing cards
+   (weak + topic-relevant) without AI, so the lesson starts instantly while
+   stages 2–6 generate.
+3. **Pre-generate the next lesson** after a lesson finishes, so "Start
+   today's lesson" is usually instant.
+4. **One evaluator, exercise-aware policy.** A single `evaluate-answer` with
+   an `exerciseType` / `strictness` field implements the brief's rule that a
+   spelling slip in conversation ≠ a spelling slip in dictation. Verdict
+   categories: `correct`, `correct_alternative`, `minor_spelling`,
+   `grammar_error`, `wrong_word`, `unnatural`, `incorrect`.
+5. **Curriculum as data.** Grammar topics and can-do goals are per-language
+   data files keyed by CEFR level, so nothing is hard-coded to Greek.
+6. **Ship the tutor-turn function in Phase 1** (needed for Stage 5); Phase 4's
+   free AI chat then reuses it instead of building a second chat stack.
+
+Trade-off: more client-side code than "ask the LLM for a whole lesson", but
+lessons become predictable, cheaper, testable and connected to history, which
+is exactly what the brief requires (§10 of the brief).
+
+---
+
+## 5. Requirements summary (from the brief)
+
+Goals: real language ability **and** daily enjoyment, equal weight. Principles:
+spaced repetition, active recall, comprehensible input, TBLT, adaptivity,
+context, corrective feedback, Nation's four strands (25% each over time,
+including flashcard time), CEFR A1–C2. Primary learner: the owner, learning
+Greek; design for many users/languages.
+
+Lesson (default ~20 min; later 5 / 15–20 / 30): Warm-up 2′ · Comprehensible
+input 3′ (mostly known words, tap-to-gloss, hidden full translation,
+comprehension questions) · Language focus 4′ · Active practice 4′ (graded,
+recall over recognition, hint/retry before reveal) · Real-life task 5′ (AI
+conversation, correct only meaning-blocking or target-related errors) ·
+Summary 2′ (learned, used well, key mistakes, improvements, next-lesson
+suggestion, add new words).
+
+Learner model: profile; skills (reading, listening, speaking, writing,
+grammar, vocabulary, fluency); per-language grammar topics; per-word knowledge
+types (recognition, recall, listening recognition, contextual usage, active
+usage); error log; "not yet assessed" ≠ low score. Adaptive mix 70/20/10;
+difficulty thresholds >90 / 75–90 / 60–75 / <60 per skill & topic, never from
+one answer or one lesson. Progress tab with can-do map statuses (Not started,
+Learning, Practicing, Achieved, Needs review). UX: clean, one main action,
+pause/resume, skip, no punishment, gamification serves learning. Store data
+for future effectiveness metrics.
+
+---
+
+## 6. Phased implementation plan (adapted to this codebase)
+
+### Phase 1 — Lesson engine MVP (implemented; report in §8)
+
+Goal: one high-quality 6-stage lesson, end to end, for the selected language
+and deck.
+
+1. `src/tutor/types.ts`, `curriculum/greek.ts` + `generic.ts` (a dozen A1–A2
+   can-do goals with grammar points), `planner.ts` (goal, target words from
+   the active deck with weak words via `cardStrength`, exercise mix).
+2. Edge Function `generate-lesson` (strict schema: objective, input text or
+   dialogue + glossary + hidden translation + comprehension Qs, grammar
+   explanation in the mother tongue, 6–10 exercises of ≥4 types, task brief,
+   new-word suggestions). Edge Function `evaluate-answer` (categories above,
+   batchable). Edge Function `tutor-turn` (role-play turn + final feedback).
+   All three follow the existing auth/spend pattern.
+3. `validator.ts` (deterministic checks; invalid lesson → one regeneration or
+   drop the faulty exercise) and `evaluator.ts` (local first, AI fallback,
+   hint → retry → reveal).
+4. `store.ts`: new AsyncStorage key `language-learning/tutor/v1` holding
+   cached lessons, the in-progress lesson (resume after closing the app),
+   lesson history (score, duration, hints, errors). **Local only in Phase 1**
+   unless decided otherwise (D4).
+5. UI: `LessonFlow` + stage and exercise components, progress bar, pause,
+   skip activity. The Lesson tab shows "Today's lesson" (start / resume) and
+   keeps the existing translation quiz as **Quick quiz** — nothing removed.
+6. Summary screen: what was learned, mistakes with corrections, add suggested
+   words to the active deck (reuses card shape), next-lesson suggestion.
+   Records XP/daily progress through `recordActivity`.
+7. Offline / AI-unavailable fallback: warm-up + Quick quiz remain usable.
+8. Tests: planner, validator, evaluator (typo/alternatives/policy), store
+   (resume, corrupt data), plus the full existing suite. Manual check on web
+   (phone + desktop widths) and iPhone via Expo Go.
+
+Files touched outside `src/tutor/`: `src/AppV5.tsx` (Lesson tab hook-in only),
+`src/lib/aiFunctions.ts` (three client wrappers), `package.json` test script.
+No DB migration in Phase 1.
+
+### Phase 2 — Learner model & adaptivity
+
+Learner profile (level, goals, interests, daily time); skill and grammar-topic
+estimates with evidence counts ("not assessed" state); per-word knowledge
+types derived from flashcards + lesson evidence; persistent error log;
+difficulty controller (per skill/topic, windowed, thresholds from the brief);
+70/20/10 mix in the planner; forgotten-material reinforcement. **Additive
+migration**: new `tutor jsonb` + `tutor_updated_at` columns on `user_state`
+and a third synced document, with backup and rollback notes.
+
+### Phase 3 — Progress tab & navigation
+
+Replace Add with Progress **after** moving the manual add-card form to a sheet
+reachable from Today (the existing "Add cards" button) and from the deck
+browser. Progress shows estimated level, skills, grammar topics, word counts
+by knowledge type, frequent mistakes, lesson history, trends, can-do map.
+Today gains "Today's lesson" card, daily goal covering cards + lessons without
+double counting, next-best-action.
+
+### Phase 4 — Audio & AI tutor
+
+Listening exercises and dictation (TTS already exists; resolve model
+deprecation first), speech-to-text answers, free AI chat in the AI tab built
+on `tutor-turn`, topic role-plays, level-adapted conversation, post-chat
+feedback, "add word from chat". Evaluate costs and Greek support before
+anything voice-realtime.
+
+### Phase 5 — Curriculum & personalisation
+
+Full CEFR curriculum per language, placement test, periodic progress tests,
+interests and goals editing, long-term plans, more languages.
+
+### Phase 6 — Multi-user readiness
+
+Budget model for multi-call lessons, profile management, privacy review,
+performance, feedback collection, effectiveness metrics.
+
+---
+
+## 7. Decisions (D1–D6 approved as recommended on 2026-11-30)
+
+- **D1 — Do lessons update flashcard scheduling?** Recommendation: only the
+  warm-up recall items update SRS (good/again, as today); everything else is
+  recorded as lesson evidence and feeds the learner model in Phase 2. Avoids
+  double counting while keeping the cards honest.
+- **D2 — Language of explanations and feedback.** Recommendation: grammar
+  explanations and feedback in the mother tongue (Hebrew), app chrome stays
+  English as today.
+- **D3 — Keep the current translation quiz?** Recommendation: yes, as
+  "Quick quiz" inside the Lesson tab (it is also the offline fallback).
+- **D4 — Sync lesson data in Phase 1?** Recommendation: local only in Phase 1;
+  add the synced document in Phase 2 together with the learner model (one
+  migration instead of two).
+- **D5 — Starting level for Greek.** Self-declared for now (A1 / A2 / B1);
+  placement test comes in Phase 5.
+- **D6 — Expo SDK.** Stay on SDK 54 during Phase 1; schedule an SDK upgrade
+  as a separate task.
+
+---
+
+## 8. Phase 1 report (2026-11-30)
+
+### What was built
+
+A six-stage guided lesson in the Lesson tab, built around one can-do goal and
+the words of the active deck:
+
+1. **Warm-up** (local, instant): up to 5 recall items from the deck, weak
+   words first, alternating recognition and recall. Only this stage updates
+   flashcard scheduling (D1): first-try success = `good`, success after a
+   retry or hint = `hard`, failure or reveal = `again`.
+2. **Reading**: AI dialogue or story with tap-a-word gloss (glossary returned
+   by the generator, deck words as fallback, no per-tap API calls), per-line
+   translation reveal, per-line audio (existing TTS and cache), then 2-3
+   comprehension questions.
+3. **Language focus**: one grammar point, short explanation in Hebrew,
+   examples with listen and reveal.
+4. **Practice**: 6-10 exercises, easy to hard: multiple choice, cloze,
+   conjugation, word order (tap tiles), translation, error correction. A wrong
+   answer gives "try again" plus a hint; a second miss shows the answer and
+   explanation. "I don't know" and "my answer was right, count it" are always
+   available.
+5. **Real-life task**: AI role-play (the tutor corrects only errors that block
+   meaning or relate to the goal) or a short writing task, then structured
+   feedback (achieved / partly / not yet, criteria, used well, corrections).
+6. **Summary**: on-your-own vs with-help score, minutes, strengths, main
+   mistakes, next-step recommendation (the brief's thresholds; it never changes
+   the level), new words to add to the deck (checkboxes), difficulty and
+   enjoyment rating. Finishing records history, XP and daily progress.
+
+Also: a lesson overview with the suggested goal, level (A1/A2/B1,
+self-declared), goal picker, resume card, "drop it and start a new lesson",
+and recent lessons. **Quick quiz** keeps the old translation quiz (D3).
+Pause and skip-stage controls. Resume after leaving the tab or closing the
+app. Content is generated in the background while the warm-up runs.
+
+### Architecture as implemented
+
+| Module | Role (brief §10) |
+| --- | --- |
+| `src/tutor/curriculum.ts` | Curriculum Manager (data: Greek A1-B1 plus generic) |
+| `src/tutor/planner.ts` | Lesson Planner (goal, 70/20/10 words, warm-up) |
+| `supabase/functions/generate-lesson` | AI Lesson Generator (strict JSON schema) |
+| `src/tutor/validator.ts` | Content Validator (deterministic) |
+| `src/tutor/evaluator.ts`, `supabase/functions/evaluate-answer` | Answer evaluation: local first, AI only for open sentences, 7 verdict categories |
+| `supabase/functions/tutor-turn` | Role-play turns and task feedback (reusable for the Phase 4 AI chat) |
+| `src/tutor/assessment.ts` | Assessment: scoring, recommendation, warm-up grades, error records |
+| `src/tutor/state.ts`, `tutorStore.ts`, `generation.ts` | Persistence (AsyncStorage `language-learning/tutor/v1`) and background generation |
+| `src/tutor/api.ts` | Client wrappers that coerce responses |
+| `src/tutor/ui/*` | Overview, lesson flow, stages, exercise runner, UI kit |
+| `supabase/functions/_shared/aiHandler.ts` | Shared auth / budget / refund lifecycle for the new functions |
+
+Data recorded per lesson (for Phase 2 and brief §14): every attempt (verdict
+category, tries, hints, reveal, first wrong answer, skill, strand); error
+records (type, grammar topic, word, answer, correction, hint used, date);
+active minutes (idle gaps excluded); skipped stages; task outcome; rating;
+completed vs abandoned.
+
+### Files changed
+
+- New: `src/tutor/**`, `supabase/functions/generate-lesson`, `evaluate-answer`,
+  `tutor-turn`, `supabase/functions/_shared/aiHandler.ts`, `tests/tutor.test.mts`.
+- Modified: `src/AppV5.tsx` (Lesson tab setup panel replaced by the tutor
+  screen; two callbacks for warm-up grades and new words; Today's "Start a
+  lesson" now opens the Lesson tab instead of starting the quiz directly),
+  `src/lib/aiFunctions.ts` (exports `invokeFunction`),
+  `supabase/functions/_shared/openai.ts` (optional timeout parameter, default
+  unchanged), `supabase/config.toml` (3 functions, JWT verified),
+  `package.json` (test script), `DEPLOYMENT.md` (deploy commands).
+- No database migration. No new dependencies. Flashcard engine untouched.
+
+### Tests
+
+- `npm run test:learning`: **112/112 pass** (74 existing plus 38 new: planner
+  mix and fallbacks, goal choice, curriculum levels, validator rules, accent /
+  typo / conjugation policy, offline evaluation, scoring thresholds, warm-up
+  grades, error collection including first-try mistakes, active time, state
+  resume / pruning / corrupt-data hydration).
+- `npx tsc --noEmit`: pass. Edge Functions type-checked against a Deno shim: pass.
+- Manual run of the web build at desktop and 375 px phone width. The new
+  functions are not deployed yet, so a realistic validated Greek lesson was
+  injected into local storage. Covered: every stage, retry / hint / reveal,
+  accent leniency, strict conjugation, tap-to-gloss, resume after reload,
+  warm-up grades reaching card scheduling, a new word added to the deck,
+  history / XP / daily goal, error states for generation and chat, and a Quick
+  quiz regression check. One bug was found and fixed: Greek sentences ending in
+  a Hebrew gloss were laid out right-to-left.
+
+### Not yet verified
+
+- Real AI output: the three Edge Functions were deployed on 2026-11-30 and
+  reject unauthenticated calls (401, checked), but no signed-in lesson has run
+  yet, so generation latency and Greek quality are unmeasured.
+- iPhone via Expo Go (only the web build was exercised).
+
+### How to try it
+
+1. (Done 2026-11-30) The three functions are deployed (`DEPLOYMENT.md` §1.4).
+2. Run the app, choose the Greek deck, open **Lesson**, pick a level and goal,
+   then **Start lesson**. Try pausing mid-lesson, switching tabs and resuming.
+3. Try wrong answers, hints, "I don't know", "count it", skipping a stage;
+   check the summary and the word added to the deck.
+
+### Known limitations
+
+- Lesson data is stored on the device only (D4), and is not in backup or sync yet.
+- Leaving the Lesson tab returns to the overview (one tap to resume).
+- The curriculum covers A1-B1 goals only; interests are not used yet (Phase 5).
+- Content quality depends on the model. Validation catches structure, not
+  grammar; the learner can override any verdict.
+- A lesson costs roughly 1 generation, a few answer checks and 4-8 tutor
+  turns. The owner is budget-exempt; other users' monthly budget would limit
+  them (Phase 6).
+- Lesson length is fixed at about 20 minutes (5 and 30 minute variants later).
+
+### Suggested next step (Phase 2)
+
+A learner model built from the recorded attempts and errors: per-skill and
+per-grammar-topic estimates with an explicit "not assessed" state, word
+knowledge types, a difficulty controller, a planner that uses weak grammar
+topics and forgotten words, and the additive `user_state` migration that syncs
+lesson data.
+
+---
+
+## 9. Change history
+
+| Date | Phase | Change |
+| --- | --- | --- |
+| 2026-11-30 | 0 | Project analysed; this plan created. No code changed. Test baseline 74/74. Restore point: tag `phase-0-baseline`. |
+| 2026-11-30 | 1 | Guided lesson engine (6 stages), 3 Edge Functions, local lesson store, 38 new tests (112/112). Functions deployed to Supabase the same day. |

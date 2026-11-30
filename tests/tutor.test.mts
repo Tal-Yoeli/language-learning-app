@@ -1,0 +1,678 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  addActiveTime,
+  buildHistoryEntry,
+  collectErrors,
+  MAX_ACTIVE_GAP_MS,
+  recommendNext,
+  scoreAttempts,
+  warmupGrades,
+} from '../src/tutor/assessment.ts';
+import { curriculumFor, goalsForLevel } from '../src/tutor/curriculum.ts';
+import {
+  editDistance,
+  evaluateLocally,
+  evaluateOffline,
+  isAccepted,
+} from '../src/tutor/evaluator.ts';
+import {
+  buildWarmup,
+  chooseGoal,
+  createLesson,
+  planLesson,
+  selectTargetWords,
+  selectWarmupCards,
+  wordRole,
+} from '../src/tutor/planner.ts';
+import {
+  activeLessonFor,
+  addLesson,
+  createProgress,
+  createTutorState,
+  hydrateTutorState,
+  MAX_STORED_LESSONS,
+  recordHistory,
+  setLessonContent,
+  updateProgress,
+} from '../src/tutor/state.ts';
+import {
+  scrambleTokens,
+  targetCoverage,
+  validateExercise,
+  validateLessonContent,
+} from '../src/tutor/validator.ts';
+
+const NOW = new Date('2026-11-30T10:00:00.000Z');
+const PAST = new Date(0).toISOString();
+const FUTURE = new Date('2027-06-01T00:00:00.000Z').toISOString();
+
+function card(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    term: `term-${id}`,
+    translation: `translation-${id}`,
+    known: 0,
+    missed: 0,
+    streak: 0,
+    ease: 2.5,
+    nextReviewAt: PAST,
+    ...overrides,
+  };
+}
+
+const strong = (id: string) =>
+  card(id, { known: 6, missed: 0, streak: 4, ease: 2.6, nextReviewAt: FUTURE });
+const weak = (id: string, missed = 4) =>
+  card(id, { known: 1, missed, streak: 0, ease: 1.4 });
+const fresh = (id: string) => card(id);
+
+function sequence(values: number[]) {
+  let index = 0;
+  return () => values[index++ % values.length];
+}
+
+// ---------------------------------------------------------------- planner
+
+test('word roles follow the existing card strength rules', () => {
+  assert.equal(wordRole(fresh('a')), 'new');
+  assert.equal(wordRole(weak('b')), 'weak');
+  assert.equal(wordRole(strong('c')), 'familiar');
+});
+
+test('target words follow the 70/20/10 mix when every pool is available', () => {
+  const cards = [
+    ...Array.from({ length: 12 }, (_, i) => strong(`s${i}`)),
+    ...Array.from({ length: 5 }, (_, i) => weak(`w${i}`)),
+    ...Array.from({ length: 5 }, (_, i) => fresh(`n${i}`)),
+  ];
+  const words = selectTargetWords(cards, { now: NOW, random: sequence([0.3, 0.7]) });
+  const count = (role: string) => words.filter((w) => w.role === role).length;
+
+  assert.equal(words.length, 10);
+  assert.equal(count('familiar'), 7);
+  assert.equal(count('weak'), 2);
+  assert.equal(count('new'), 1);
+  assert.equal(new Set(words.map((w) => w.cardId)).size, 10, 'no duplicates');
+});
+
+test('weak target words are the weakest ones', () => {
+  const cards = [
+    ...Array.from({ length: 10 }, (_, i) => strong(`s${i}`)),
+    weak('mild', 2),
+    weak('worst', 9),
+    weak('bad', 6),
+  ];
+  const words = selectTargetWords(cards, { now: NOW, random: () => 0 });
+  const weakIds = words.filter((w) => w.role === 'weak').map((w) => w.cardId);
+  // The weak quota is two; with no new cards the spare slot also goes to
+  // reinforcement, so all three appear, weakest first.
+  assert.deepEqual(weakIds, ['worst', 'bad', 'mild']);
+});
+
+test('a brand-new deck still gets a full set of target words', () => {
+  const cards = Array.from({ length: 6 }, (_, i) => fresh(`n${i}`));
+  const words = selectTargetWords(cards, { now: NOW, random: () => 0.5 });
+  assert.equal(words.length, 6);
+  assert.ok(words.every((w) => w.role === 'new'));
+});
+
+test('an empty deck yields no target words instead of throwing', () => {
+  assert.deepEqual(selectTargetWords([], { now: NOW }), []);
+});
+
+test('warm-up prefers weak target words and never exceeds five items', () => {
+  const cards = [
+    ...Array.from({ length: 8 }, (_, i) => strong(`s${i}`)),
+    weak('w1'),
+    weak('w2'),
+  ];
+  const targets = selectTargetWords(cards, { now: NOW, random: () => 0.1 });
+  const warmup = selectWarmupCards(cards, targets, { now: NOW });
+  assert.ok(warmup.length <= 5);
+  assert.deepEqual(
+    warmup.slice(0, 2).map((c) => c.id).sort(),
+    ['w1', 'w2'],
+  );
+});
+
+test('warm-up alternates recognition and recall', () => {
+  const items = buildWarmup([strong('a'), strong('b'), strong('c')]);
+  assert.deepEqual(
+    items.map((item) => item.direction),
+    ['to-native', 'to-learning', 'to-native'],
+  );
+  assert.equal(items[1].prompt, 'translation-b');
+  assert.equal(items[1].answer, 'term-b');
+});
+
+test('goal choice moves to the next undone goal and ignores abandoned ones', () => {
+  const goals = curriculumFor('Greek');
+  const level = 'A1';
+  const first = chooseGoal(goals, level, []);
+  assert.equal(first.level, 'A1');
+
+  const afterFirst = chooseGoal(goals, level, [
+    { goalId: first.id, completedAt: NOW.toISOString(), status: 'completed' },
+  ]);
+  assert.notEqual(afterFirst.id, first.id);
+
+  const abandoned = chooseGoal(goals, level, [
+    { goalId: first.id, completedAt: NOW.toISOString(), status: 'abandoned' },
+  ]);
+  assert.equal(abandoned.id, first.id);
+});
+
+test('goals never exceed the learner level, and unknown languages use the generic curriculum', () => {
+  const greek = goalsForLevel(curriculumFor('Greek'), 'A1');
+  assert.ok(greek.every((goal) => goal.level === 'A1'));
+  const a2 = goalsForLevel(curriculumFor('Greek'), 'A2');
+  assert.equal(a2[0].level, 'A2', 'own level first');
+  assert.ok(a2.some((goal) => goal.level === 'A1'), 'easier goals kept as review');
+  assert.ok(curriculumFor('Portuguese')[0].id.startsWith('gen-'));
+  // Nothing at C2 yet: fall back to the highest available level.
+  assert.ok(goalsForLevel(curriculumFor('Greek'), 'C2').length > 0);
+});
+
+test('planLesson honours an explicitly chosen goal and builds a lesson without content', () => {
+  const cards = Array.from({ length: 8 }, (_, i) => strong(`s${i}`));
+  const plan = planLesson({
+    cards,
+    languageName: 'Greek',
+    level: 'A2',
+    history: [],
+    goalId: 'el-a2-weekend',
+    now: NOW,
+    random: () => 0.4,
+  });
+  assert.equal(plan.goal.id, 'el-a2-weekend');
+
+  const lesson = createLesson({
+    plan,
+    cards,
+    id: 'lesson-1',
+    languageId: 'language-greek',
+    languageName: 'Greek',
+    motherTongue: 'Hebrew',
+    deckId: 'deck-1',
+    now: NOW,
+  });
+  assert.equal(lesson.content, null);
+  assert.equal(lesson.objective, plan.goal.canDo);
+  assert.ok(lesson.warmup.length > 0);
+});
+
+// -------------------------------------------------------------- validator
+
+const exercise = (overrides: Record<string, unknown>) => ({
+  type: 'translate',
+  instruction: 'Translate',
+  prompt: 'אני רוצה מים',
+  options: [],
+  answer: 'Θέλω νερό',
+  alternatives: [],
+  translation: '',
+  hint: '',
+  explanation: '',
+  grammarId: '',
+  targetWord: '',
+  ...overrides,
+});
+
+test('multiple choice must contain its answer among 2–5 distinct options', () => {
+  const ok = validateExercise(
+    exercise({ type: 'multiple_choice', prompt: 'Q', options: ['α', 'β', 'γ'], answer: 'β' }),
+    'x',
+  );
+  assert.equal(typeof ok, 'object');
+
+  assert.equal(
+    typeof validateExercise(
+      exercise({ type: 'multiple_choice', prompt: 'Q', options: ['α', 'γ'], answer: 'β' }),
+      'x',
+    ),
+    'string',
+  );
+  // Duplicate options collapse; one remaining option is not a choice.
+  assert.equal(
+    typeof validateExercise(
+      exercise({ type: 'multiple_choice', prompt: 'Q', options: ['α', 'α!'], answer: 'α' }),
+      'x',
+    ),
+    'string',
+  );
+});
+
+test('cloze needs exactly one blank and normalises underscore runs', () => {
+  const ok = validateExercise(
+    exercise({ type: 'cloze', prompt: 'Θέλω _____ νερό', answer: 'ένα' }),
+    'x',
+  );
+  assert.ok(typeof ok === 'object' && ok.prompt === 'Θέλω ___ νερό');
+  assert.equal(
+    typeof validateExercise(exercise({ type: 'cloze', prompt: 'Θέλω νερό', answer: 'ένα' }), 'x'),
+    'string',
+  );
+  assert.equal(
+    typeof validateExercise(
+      exercise({ type: 'cloze', prompt: '___ θέλω ___', answer: 'ένα' }),
+      'x',
+    ),
+    'string',
+  );
+});
+
+test('word order tiles must match the answer and never arrive pre-solved', () => {
+  const solved = validateExercise(
+    exercise({ type: 'word_order', options: ['Θέλω', 'ένα', 'καφέ'], answer: 'Θέλω ένα καφέ' }),
+    'x',
+  );
+  assert.ok(typeof solved === 'object');
+  assert.notEqual(solved.options.join(' '), 'Θέλω ένα καφέ');
+
+  const derived = validateExercise(
+    exercise({ type: 'word_order', options: [], answer: 'Θέλω ένα καφέ' }),
+    'x',
+  );
+  assert.ok(typeof derived === 'object' && derived.options.length === 3);
+
+  assert.equal(
+    typeof validateExercise(
+      exercise({ type: 'word_order', options: ['Θέλω', 'τσάι'], answer: 'Θέλω ένα καφέ' }),
+      'x',
+    ),
+    'string',
+  );
+});
+
+test('scrambleTokens changes the order of any multi-token sentence', () => {
+  assert.notDeepEqual(scrambleTokens(['a', 'b', 'c']), ['a', 'b', 'c']);
+  assert.notDeepEqual(scrambleTokens(['a', 'b']), ['a', 'b']);
+});
+
+test('error correction rejects a "wrong" sentence identical to its fix', () => {
+  assert.equal(
+    typeof validateExercise(
+      exercise({ type: 'error_correction', prompt: 'Θέλω νερό.', answer: 'θέλω νερό' }),
+      'x',
+    ),
+    'string',
+  );
+});
+
+test('target coverage matches inflected single words but whole phrases only', () => {
+  const targets = [
+    { cardId: '1', term: 'νερό', translation: '', role: 'familiar' as const },
+    { cardId: '2', term: 'καλημέρα', translation: '', role: 'familiar' as const },
+    { cardId: '3', term: 'τι κάνεις', translation: '', role: 'familiar' as const },
+    { cardId: '4', term: 'σπίτι', translation: '', role: 'familiar' as const },
+  ];
+  const text = 'Καλημέρα! Ένα ποτήρι νερού, παρακαλώ. Τι κάνεις;';
+  assert.equal(targetCoverage(text, targets), 0.75);
+  assert.equal(targetCoverage('anything', []), 1);
+});
+
+function rawLesson(overrides: Record<string, unknown> = {}) {
+  return {
+    objective: 'בסוף השיעור תוכל להזמין קפה',
+    input: {
+      kind: 'dialogue',
+      title: 'Στο καφέ',
+      lines: [
+        { speaker: 'Σερβιτόρος', text: 'Καλημέρα! Τι θα πάρετε;', translation: 'בוקר טוב! מה תיקחו?' },
+        { speaker: 'Νίκος', text: 'Θα ήθελα έναν καφέ και νερό.', translation: 'הייתי רוצה קפה ומים.' },
+      ],
+      glossary: [
+        { form: 'καφέ', lemma: 'καφές', translation: 'קפה', note: '' },
+        { form: 'ψωμί', lemma: 'ψωμί', translation: 'לחם', note: 'not in the text' },
+      ],
+      questions: [
+        { prompt: 'Τι θέλει ο Νίκος;', options: ['καφέ', 'τσάι'], answer: 'καφέ', explanation: '' },
+      ],
+    },
+    focus: {
+      grammarId: 'el-thelo',
+      title: 'θα ήθελα',
+      explanation: 'צורה מנומסת לבקשה',
+      examples: [{ text: 'Θα ήθελα νερό.', translation: 'הייתי רוצה מים.' }],
+    },
+    practice: [
+      exercise({ type: 'translate' }),
+      exercise({ type: 'cloze', prompt: 'Θα ___ έναν καφέ.', answer: 'ήθελα' }),
+      exercise({ type: 'word_order', options: ['Θα', 'ήθελα', 'νερό'], answer: 'Θα ήθελα νερό' }),
+      exercise({ type: 'multiple_choice', prompt: 'Q', options: ['α'], answer: 'α' }),
+    ],
+    task: {
+      kind: 'roleplay',
+      instructions: 'Order at the café',
+      aiRole: 'Waiter',
+      opener: 'Καλημέρα!',
+      openerTranslation: 'בוקר טוב!',
+      successCriteria: ['Order a drink'],
+    },
+    newWords: [{ term: 'ψωμί', translation: 'לחם', example: '', exampleTranslation: '' }],
+    ...overrides,
+  };
+}
+
+test('a good generated lesson validates, dropping only the broken parts', () => {
+  const targets = [{ cardId: '1', term: 'νερό', translation: 'מים', role: 'familiar' as const }];
+  const result = validateLessonContent(rawLesson(), targets);
+  assert.ok(result.content);
+  assert.equal(result.content.practice.length, 3, 'one-option MCQ dropped');
+  assert.equal(result.content.input.glossary.length, 1, 'gloss for absent word dropped');
+  assert.equal(result.content.targetCoverage, 1);
+  assert.ok(result.issues.some((issue) => issue.includes('dropped')));
+  assert.equal(result.objective, 'בסוף השיעור תוכל להזמין קפה');
+});
+
+test('a lesson with too little usable content is rejected, never shown half-broken', () => {
+  assert.equal(validateLessonContent(rawLesson({ practice: [] }), []).content, null);
+  assert.equal(validateLessonContent(rawLesson({ task: {} }), []).content, null);
+  assert.equal(validateLessonContent(null, []).content, null);
+  assert.equal(validateLessonContent('not json', []).content, null);
+});
+
+// -------------------------------------------------------------- evaluator
+
+const check = (overrides: Record<string, unknown>) => ({
+  type: 'translate' as const,
+  answer: 'Θέλω νερό',
+  alternatives: [],
+  grammarId: '',
+  ...overrides,
+});
+
+test('exact answers are correct regardless of case and punctuation', () => {
+  assert.equal(evaluateLocally(check({}), 'θέλω νερό!')?.verdict, 'correct');
+});
+
+test('a missing Greek accent is a minor spelling issue, still accepted', () => {
+  const result = evaluateLocally(check({}), 'Θελω νερο');
+  assert.equal(result?.verdict, 'minor_spelling');
+  assert.equal(result?.errorType, 'accent');
+  assert.ok(isAccepted(result!.verdict));
+});
+
+test('omitted Arabic vowel marks are not treated as a mistake', () => {
+  const result = evaluateLocally(
+    check({ answer: 'مَرْحَبًا', type: 'cloze' }),
+    'مرحبا',
+  );
+  assert.equal(result?.verdict, 'correct');
+});
+
+test('open-ended sentences that differ are left to the meaning check', () => {
+  assert.equal(evaluateLocally(check({}), 'Θα ήθελα λίγο νερό'), null);
+});
+
+test('conjugation never forgives a changed ending', () => {
+  const result = evaluateLocally(
+    check({ type: 'conjugation', answer: 'θέλει', grammarId: 'el-present' }),
+    'θέλω',
+  );
+  assert.equal(result?.verdict, 'incorrect');
+  assert.equal(result?.errorType, 'grammar');
+});
+
+test('cloze forgives a one-letter slip inside a long word but not in its ending', () => {
+  assert.equal(
+    evaluateLocally(check({ type: 'cloze', answer: 'παρακαλώ' }), 'παρκαλώ')?.verdict,
+    'minor_spelling',
+  );
+  assert.equal(
+    evaluateLocally(check({ type: 'cloze', answer: 'καλημέρα' }), 'καλημέρες')?.verdict,
+    'incorrect',
+  );
+});
+
+test('multiple choice and word order are decided locally', () => {
+  const mc = check({ type: 'multiple_choice', answer: 'καφέ' });
+  assert.equal(evaluateLocally(mc, 'καφέ')?.verdict, 'correct');
+  assert.equal(evaluateLocally(mc, 'τσάι')?.verdict, 'incorrect');
+  const order = check({ type: 'word_order', answer: 'Θα ήθελα νερό' });
+  assert.equal(evaluateLocally(order, 'νερό Θα ήθελα')?.errorType, 'word_order');
+});
+
+test('empty answers are recorded as skipped', () => {
+  assert.equal(evaluateLocally(check({}), '   ')?.verdict, 'skipped');
+});
+
+test('offline evaluation forgives typos and explains why alternatives were not accepted', () => {
+  assert.equal(evaluateOffline(check({}), 'Θέλω νρό')?.verdict, 'minor_spelling');
+  // A slip that changes a word ending is not forgiven: it may be grammar.
+  assert.equal(evaluateOffline(check({}), 'Θέλω νεό')?.verdict, 'incorrect');
+  const wrong = evaluateOffline(check({}), 'Θα ήθελα λίγο νερό');
+  assert.equal(wrong.verdict, 'incorrect');
+  assert.ok(wrong.why.length > 0);
+});
+
+test('edit distance counts characters, not UTF-16 units', () => {
+  assert.equal(editDistance('νερό', 'νερό'), 0);
+  assert.equal(editDistance('νερό', 'νερά'), 1);
+  assert.equal(editDistance('', 'abc'), 3);
+});
+
+// ------------------------------------------------------------- assessment
+
+function attempt(overrides: Record<string, unknown> = {}) {
+  return {
+    itemId: 'i',
+    stage: 'practice',
+    exerciseType: 'translate',
+    skill: 'writing',
+    strand: 'language',
+    response: 'x',
+    accepted: true,
+    feedback: {
+      verdict: 'correct',
+      whatWasGood: '',
+      whatToFix: '',
+      why: '',
+      betterVersion: '',
+      errorType: 'none',
+      grammarTopic: '',
+      source: 'local',
+    },
+    tries: 1,
+    hintsUsed: 0,
+    revealed: false,
+    cardId: '',
+    grammarId: '',
+    targetWord: '',
+    correctAnswer: 'x',
+    at: NOW.toISOString(),
+    ...overrides,
+  } as Parameters<typeof scoreAttempts>[0][number];
+}
+
+test('recommendations follow the brief thresholds on independent success', () => {
+  const run = (independent: number, total: number) =>
+    recommendNext(
+      scoreAttempts([
+        ...Array.from({ length: independent }, () => attempt()),
+        ...Array.from({ length: total - independent }, () => attempt({ tries: 2 })),
+      ]),
+    );
+  assert.equal(run(10, 10), 'raise');
+  assert.equal(run(8, 10), 'keep');
+  assert.equal(run(7, 10), 'reinforce');
+  assert.equal(run(5, 10), 'ease');
+  assert.equal(run(3, 3), 'not_enough_data', 'one tiny lesson is not evidence');
+});
+
+test('hints and retries count as accepted but not independent', () => {
+  const score = scoreAttempts([
+    attempt(),
+    attempt({ hintsUsed: 1 }),
+    attempt({ tries: 2 }),
+    attempt({ accepted: false, revealed: true }),
+  ]);
+  assert.equal(score.accepted, 3);
+  assert.equal(score.independent, 1);
+  assert.equal(score.hintsUsed, 1);
+});
+
+test('only warm-up answers produce flashcard grades, worst evidence wins', () => {
+  const grades = warmupGrades([
+    attempt({ stage: 'warmup', cardId: 'a' }),
+    attempt({ stage: 'warmup', cardId: 'b', hintsUsed: 1 }),
+    attempt({ stage: 'warmup', cardId: 'c', accepted: false }),
+    attempt({ stage: 'warmup', cardId: 'a', accepted: false }),
+    attempt({ stage: 'practice', cardId: 'd' }),
+  ]);
+  assert.equal(grades.get('a'), 'again');
+  assert.equal(grades.get('b'), 'hard');
+  assert.equal(grades.get('c'), 'again');
+  assert.equal(grades.has('d'), false);
+});
+
+test('errors are collected from mistakes, spelling notes and task corrections', () => {
+  const progress = {
+    ...createProgress('l1', NOW),
+    attempts: [
+      attempt(),
+      attempt({
+        accepted: false,
+        response: 'θέλω',
+        feedback: { ...attempt().feedback, verdict: 'grammar_error', errorType: 'grammar', grammarTopic: 'el-present' },
+      }),
+      attempt({
+        feedback: { ...attempt().feedback, verdict: 'minor_spelling', errorType: 'accent' },
+      }),
+    ],
+    taskFeedback: {
+      overall: 'partly' as const,
+      summary: '',
+      usedWell: [],
+      corrections: [
+        { original: 'θέλω καφές', corrected: 'θέλω καφέ', explanation: '', errorType: 'grammar' as const, grammarTopic: 'accusative' },
+      ],
+      criteriaMet: [true],
+    },
+  };
+  const errors = collectErrors(progress);
+  assert.equal(errors.length, 3);
+  assert.deepEqual(errors.map((e) => e.errorType), ['grammar', 'accent', 'grammar']);
+  assert.equal(errors[2].exerciseType, 'task');
+});
+
+test('a mistake fixed on the second try is still recorded, once', () => {
+  const wrong = { ...attempt().feedback, verdict: 'grammar_error', errorType: 'grammar' };
+  const progress = {
+    ...createProgress('l1', NOW),
+    attempts: [
+      // wrong, then right
+      attempt({ tries: 2, response: 'θέλει', firstResponse: 'θέλω', firstFeedback: wrong }),
+      // wrong, then gave up without changing the answer
+      attempt({
+        accepted: false, revealed: true, tries: 1, response: 'θέλω',
+        firstResponse: 'θέλω', firstFeedback: wrong,
+        feedback: wrong,
+      }),
+      // "I don't know" straight away
+      attempt({
+        accepted: false, revealed: true, response: '', correctAnswer: 'νερό',
+        feedback: { ...attempt().feedback, verdict: 'skipped' },
+      }),
+    ],
+  };
+  const errors = collectErrors(progress);
+  assert.deepEqual(
+    errors.map((e) => [e.response, e.errorType]),
+    [['θέλω', 'grammar'], ['θέλω', 'grammar'], ['', 'other']],
+  );
+  assert.equal(errors[2].correction, 'νερό');
+});
+
+test('active time ignores long idle gaps', () => {
+  assert.equal(addActiveTime(0, 1000, 31_000), 30_000);
+  assert.equal(addActiveTime(0, 0, 60 * 60_000), MAX_ACTIVE_GAP_MS);
+  assert.equal(addActiveTime(500, 2000, 1000), 500, 'clock going backwards adds nothing');
+});
+
+// ------------------------------------------------------------------ state
+
+function lessonFor(id: string, deckId = 'deck') {
+  const plan = planLesson({
+    cards: [strong('a'), strong('b')],
+    languageName: 'Greek',
+    level: 'A1',
+    history: [],
+    now: NOW,
+    random: () => 0.5,
+  });
+  return createLesson({
+    plan,
+    cards: [strong('a'), strong('b')],
+    id,
+    languageId: 'greek',
+    languageName: 'Greek',
+    motherTongue: 'Hebrew',
+    deckId,
+    now: NOW,
+  });
+}
+
+test('an unfinished lesson is offered for resume on its own deck only', () => {
+  let state = addLesson(createTutorState(), lessonFor('l1', 'deck-a'));
+  assert.equal(activeLessonFor(state, 'deck-a')?.id, 'l1');
+  assert.equal(activeLessonFor(state, 'deck-b'), null);
+
+  state = updateProgress(state, 'l1', (p) => ({ ...p, stageIndex: 3, itemIndex: 2 }), NOW);
+  const restored = hydrateTutorState(JSON.parse(JSON.stringify(state)));
+  assert.equal(restored.progress.l1.stageIndex, 3);
+  assert.equal(restored.progress.l1.itemIndex, 2);
+
+  const lesson = state.lessons[0];
+  state = recordHistory(
+    state,
+    buildHistoryEntry(lesson, state.progress.l1, { difficulty: '', enjoyment: '' }, NOW.toISOString()),
+  );
+  assert.equal(activeLessonFor(state, 'deck-a'), null, 'finished lessons are not resumed');
+  assert.equal(state.history.length, 1);
+});
+
+test('pruning keeps unfinished lessons and drops the oldest finished ones', () => {
+  let state = createTutorState();
+  state = addLesson(state, lessonFor('unfinished'));
+  for (let i = 0; i < MAX_STORED_LESSONS + 5; i += 1) {
+    state = addLesson(state, lessonFor(`done-${i}`));
+    state = recordHistory(state, {
+      ...buildHistoryEntry(state.lessons[0], state.progress[`done-${i}`], { difficulty: '', enjoyment: '' }, NOW.toISOString()),
+    });
+  }
+  state = addLesson(state, lessonFor('latest'));
+  assert.ok(state.lessons.some((lesson) => lesson.id === 'unfinished'));
+  assert.ok(state.lessons.length <= MAX_STORED_LESSONS + 1);
+  assert.equal(state.history.length, MAX_STORED_LESSONS + 5, 'history is not pruned with lessons');
+  for (const id of Object.keys(state.progress)) {
+    assert.ok(state.lessons.some((lesson) => lesson.id === id), 'no orphan progress');
+  }
+});
+
+test('setLessonContent fills in generated content and objective', () => {
+  let state = addLesson(createTutorState(), lessonFor('l1'));
+  const content = validateLessonContent(rawLesson(), []).content!;
+  state = setLessonContent(state, 'l1', content, 'objective');
+  assert.equal(state.lessons[0].content?.practice.length, 3);
+  assert.equal(state.lessons[0].objective, 'objective');
+});
+
+test('hydration survives corrupt or foreign data', () => {
+  assert.deepEqual(hydrateTutorState(null).lessons, []);
+  assert.deepEqual(hydrateTutorState([1, 2]).lessons, []);
+  const state = hydrateTutorState({
+    levels: { greek: 'A2', other: 'Z9' },
+    lessons: [{ id: 1 }, lessonFor('ok')],
+    progress: { ok: { lessonId: 'ok', stageIndex: 1, attempts: [] }, ghost: { lessonId: 'ghost', stageIndex: 0, attempts: [] } },
+    history: [{ lessonId: 'h', goalId: 'g' }, 'bad'],
+  });
+  assert.deepEqual(state.levels, { greek: 'A2' });
+  assert.deepEqual(state.lessons.map((l) => l.id), ['ok']);
+  assert.deepEqual(Object.keys(state.progress), ['ok']);
+  assert.equal(state.progress.ok.chat.length, 0, 'missing fields are defaulted');
+  assert.equal(state.history.length, 1);
+  assert.equal(state.history[0].status, 'completed', 'old entries default to completed');
+});

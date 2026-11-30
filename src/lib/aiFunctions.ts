@@ -64,7 +64,7 @@ async function getFunctionErrorMessage(error: unknown) {
   return fallback;
 }
 
-async function invokeFunction<T>(
+export async function invokeFunction<T>(
   name: string,
   body: Record<string, unknown>,
   operation: string,

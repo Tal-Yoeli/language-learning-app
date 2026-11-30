@@ -1,0 +1,359 @@
+import { normalizeAnswer } from '../lib/learning.ts';
+import {
+  EXERCISE_TYPES,
+  type DialogueLine,
+  type Exercise,
+  type ExerciseType,
+  type GlossEntry,
+  type LessonContent,
+  type LessonTask,
+  type NewWord,
+  type TargetWord,
+} from './types.ts';
+
+/**
+ * Deterministic checks on AI-generated lesson content. The model's output is
+ * treated as untrusted JSON: every field is coerced, broken exercises are
+ * dropped rather than shown, and the lesson is rejected only when too little
+ * survives to teach with.
+ *
+ * This checks structure and answerability. It cannot prove the target-language
+ * text is grammatical; that limit is accepted (see DEVELOPMENT_PLAN.md R7) and
+ * the learner can always override a verdict.
+ */
+
+export const LIMITS = {
+  minLines: 2,
+  maxLines: 16,
+  maxLineChars: 400,
+  minQuestions: 1,
+  maxQuestions: 5,
+  minPractice: 3,
+  maxPractice: 12,
+  maxGlossary: 80,
+  maxNewWords: 6,
+  maxCriteria: 4,
+};
+
+export const BLANK = '___';
+
+export type ValidationResult = {
+  content: LessonContent | null;
+  objective: string;
+  issues: string[];
+};
+
+function str(value: unknown, max = 600) {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function arr(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function obj(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object'
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function strList(value: unknown, max = 300) {
+  return arr(value)
+    .map((item) => str(item, max))
+    .filter(Boolean);
+}
+
+export function tokenize(sentence: string) {
+  return sentence.split(/\s+/).filter(Boolean);
+}
+
+/** Collapses any run of underscores into a single canonical blank. */
+export function normalizeBlank(prompt: string) {
+  return prompt.replace(/_{2,}/g, BLANK);
+}
+
+function countBlanks(prompt: string) {
+  return prompt.split(BLANK).length - 1;
+}
+
+function sameTokens(a: string[], b: string[]) {
+  const left = a.map(normalizeAnswer).filter(Boolean).sort();
+  const right = b.map(normalizeAnswer).filter(Boolean).sort();
+  return left.length === right.length && left.every((t, i) => t === right[i]);
+}
+
+/**
+ * Word-order tiles must never already be in the right order, or the exercise
+ * answers itself. Rotating by one is enough and keeps this deterministic.
+ */
+export function scrambleTokens(tokens: string[]) {
+  if (tokens.length < 2) return tokens.slice();
+  const rotated = [...tokens.slice(1), tokens[0]];
+  return rotated.join(' ') === tokens.join(' ') ? tokens.slice().reverse() : rotated;
+}
+
+/** Returns the cleaned exercise, or a reason it cannot be used. */
+export function validateExercise(
+  raw: unknown,
+  id: string,
+  forcedType?: ExerciseType,
+): Exercise | string {
+  const source = obj(raw);
+  const type = (forcedType ?? str(source.type)) as ExerciseType;
+
+  if (!EXERCISE_TYPES.includes(type)) return `unknown type "${type}"`;
+
+  const exercise: Exercise = {
+    id,
+    type,
+    instruction: str(source.instruction, 200),
+    prompt: str(source.prompt, 300),
+    options: strList(source.options, 120).slice(0, 12),
+    answer: str(source.answer, 300),
+    alternatives: strList(source.alternatives, 300).slice(0, 6),
+    translation: str(source.translation, 300),
+    hint: str(source.hint, 200),
+    explanation: str(source.explanation, 400),
+    grammarId: str(source.grammarId, 80),
+    targetWord: str(source.targetWord, 80),
+  };
+
+  if (!exercise.answer) return 'missing answer';
+
+  switch (type) {
+    case 'multiple_choice': {
+      if (!exercise.prompt) return 'missing prompt';
+      const unique = Array.from(
+        new Map(
+          exercise.options.map((option) => [normalizeAnswer(option), option]),
+        ).values(),
+      );
+      if (unique.length < 2 || unique.length > 5) return 'needs 2–5 options';
+      const match = unique.find(
+        (option) => normalizeAnswer(option) === normalizeAnswer(exercise.answer),
+      );
+      if (!match) return 'answer is not one of the options';
+      return { ...exercise, options: unique, answer: match, alternatives: [] };
+    }
+    case 'cloze':
+    case 'conjugation': {
+      const prompt = normalizeBlank(exercise.prompt);
+      if (countBlanks(prompt) !== 1) return 'needs exactly one blank';
+      return { ...exercise, prompt, options: [] };
+    }
+    case 'word_order': {
+      const answerTokens = tokenize(exercise.answer);
+      if (answerTokens.length < 3) return 'sentence too short to reorder';
+      const tiles = exercise.options.length
+        ? exercise.options
+        : answerTokens;
+      if (!sameTokens(tiles, answerTokens)) return 'tiles do not match answer';
+      const ordered =
+        tiles.join(' ') === answerTokens.join(' ')
+          ? scrambleTokens(tiles)
+          : tiles;
+      return { ...exercise, options: ordered, alternatives: [] };
+    }
+    case 'translate': {
+      if (!exercise.prompt) return 'missing prompt';
+      return { ...exercise, options: [] };
+    }
+    case 'error_correction': {
+      if (!exercise.prompt) return 'missing prompt';
+      if (normalizeAnswer(exercise.prompt) === normalizeAnswer(exercise.answer)) {
+        return 'the "wrong" sentence equals the correction';
+      }
+      return { ...exercise, options: [] };
+    }
+  }
+}
+
+/**
+ * Share of target words that occur in the text. Single words also match by
+ * stem so inflected forms (νερό → νερού) count; multi-word phrases must
+ * appear as a whole.
+ */
+export function targetCoverage(text: string, targets: TargetWord[]) {
+  if (!targets.length) return 1;
+  const normalized = ` ${normalizeAnswer(text)} `;
+  const tokens = normalized.split(' ').filter(Boolean);
+
+  const found = targets.filter((target) => {
+    const term = normalizeAnswer(target.term);
+    if (!term) return false;
+    if (normalized.includes(` ${term} `)) return true;
+    if (term.includes(' ') || term.length < 4) return false;
+    const stem = term.slice(0, Math.max(3, term.length - 2));
+    return tokens.some((token) => token.startsWith(stem));
+  });
+
+  return found.length / targets.length;
+}
+
+export function validateLessonContent(
+  raw: unknown,
+  targets: TargetWord[],
+): ValidationResult {
+  const issues: string[] = [];
+  const source = obj(raw);
+  const input = obj(source.input);
+  const focus = obj(source.focus);
+  const task = obj(source.task);
+
+  const lines: DialogueLine[] = arr(input.lines)
+    .map((line) => {
+      const item = obj(line);
+      return {
+        speaker: str(item.speaker, 40),
+        text: str(item.text, LIMITS.maxLineChars),
+        translation: str(item.translation, LIMITS.maxLineChars),
+      };
+    })
+    .filter((line) => line.text)
+    .slice(0, LIMITS.maxLines);
+
+  const fullText = lines.map((line) => line.text).join(' ');
+  const normalizedText = ` ${normalizeAnswer(fullText)} `;
+
+  const glossary: GlossEntry[] = arr(input.glossary)
+    .map((entry) => {
+      const item = obj(entry);
+      return {
+        form: str(item.form, 80),
+        lemma: str(item.lemma, 80),
+        translation: str(item.translation, 160),
+        note: str(item.note, 200),
+      };
+    })
+    // A gloss for a word that is not in the text can never be tapped.
+    .filter(
+      (entry) =>
+        entry.form &&
+        entry.translation &&
+        normalizedText.includes(` ${normalizeAnswer(entry.form)} `),
+    )
+    .slice(0, LIMITS.maxGlossary);
+
+  const questions = collect(
+    arr(input.questions).slice(0, LIMITS.maxQuestions),
+    'question',
+    'multiple_choice',
+    issues,
+  );
+  const practice = collect(
+    arr(source.practice).slice(0, LIMITS.maxPractice),
+    'practice',
+    undefined,
+    issues,
+  );
+
+  const lessonTask: LessonTask = {
+    kind: str(task.kind) === 'writing' ? 'writing' : 'roleplay',
+    instructions: str(task.instructions, 500),
+    aiRole: str(task.aiRole, 200),
+    opener: str(task.opener, 300),
+    openerTranslation: str(task.openerTranslation, 300),
+    successCriteria: strList(task.successCriteria, 200).slice(
+      0,
+      LIMITS.maxCriteria,
+    ),
+  };
+
+  const newWords: NewWord[] = arr(source.newWords)
+    .map((word) => {
+      const item = obj(word);
+      return {
+        term: str(item.term, 80),
+        translation: str(item.translation, 160),
+        example: str(item.example, 300),
+        exampleTranslation: str(item.exampleTranslation, 300),
+      };
+    })
+    .filter((word) => word.term && word.translation)
+    .slice(0, LIMITS.maxNewWords);
+
+  const explanation = str(focus.explanation, 1500);
+
+  if (lines.length < LIMITS.minLines) issues.push('reading text is too short');
+  if (questions.length < LIMITS.minQuestions) {
+    issues.push('no usable comprehension questions');
+  }
+  if (practice.length < LIMITS.minPractice) {
+    issues.push('too few usable practice exercises');
+  }
+  if (!explanation) issues.push('missing grammar explanation');
+  if (!lessonTask.instructions) issues.push('missing real-life task');
+
+  const fatal =
+    lines.length < LIMITS.minLines ||
+    questions.length < LIMITS.minQuestions ||
+    practice.length < LIMITS.minPractice ||
+    !explanation ||
+    !lessonTask.instructions;
+
+  const coverage = targetCoverage(fullText, targets);
+  if (coverage < 0.3) {
+    issues.push(`only ${Math.round(coverage * 100)}% of target words appear in the text`);
+  }
+  const types = new Set(practice.map((exercise) => exercise.type));
+  if (practice.length && types.size < 3) {
+    issues.push('practice uses fewer than three exercise types');
+  }
+
+  return {
+    objective: str(source.objective, 300),
+    issues,
+    content: fatal
+      ? null
+      : {
+          input: {
+            kind: (['dialogue', 'story', 'text'] as const).includes(
+              str(input.kind) as 'dialogue',
+            )
+              ? (str(input.kind) as LessonContent['input']['kind'])
+              : 'dialogue',
+            title: str(input.title, 120),
+            lines,
+            glossary,
+            questions,
+          },
+          focus: {
+            grammarId: str(focus.grammarId, 80),
+            title: str(focus.title, 120),
+            explanation,
+            examples: arr(focus.examples)
+              .map((example) => {
+                const item = obj(example);
+                return {
+                  text: str(item.text, 300),
+                  translation: str(item.translation, 300),
+                };
+              })
+              .filter((example) => example.text)
+              .slice(0, 6),
+          },
+          practice,
+          task: lessonTask,
+          newWords,
+          targetCoverage: coverage,
+        },
+  };
+}
+
+function collect(
+  items: unknown[],
+  prefix: string,
+  forcedType: ExerciseType | undefined,
+  issues: string[],
+) {
+  const valid: Exercise[] = [];
+  items.forEach((item, index) => {
+    const result = validateExercise(item, `${prefix}-${index + 1}`, forcedType);
+    if (typeof result === 'string') {
+      issues.push(`${prefix} ${index + 1} dropped: ${result}`);
+    } else {
+      valid.push(result);
+    }
+  });
+  return valid;
+}

@@ -84,6 +84,9 @@ export function getSpeechVoice() {
 export async function createOpenAIResponse(
   payload: Record<string, unknown>,
   onDispatch?: DispatchListener,
+  // Optional so every existing caller keeps the default; lesson generation
+  // produces far more output than a card or a verdict and needs longer.
+  timeoutMs?: number,
 ) {
   const response = await fetchOpenAI(OPENAI_RESPONSES_URL, {
     method: 'POST',
@@ -92,7 +95,7 @@ export async function createOpenAIResponse(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(payload),
-  }, 'OpenAI response', undefined, onDispatch);
+  }, 'OpenAI response', timeoutMs, onDispatch);
 
   const body = await response.json();
 
