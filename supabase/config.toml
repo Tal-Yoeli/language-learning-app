@@ -23,6 +23,15 @@ verify_jwt = true
 [functions.synthesize-speech]
 verify_jwt = true
 
+[functions.generate-lesson]
+verify_jwt = true
+
+[functions.evaluate-answer]
+verify_jwt = true
+
+[functions.tutor-turn]
+verify_jwt = true
+
 # Called only by the Database Webhook on profiles INSERT (configured in the
 # dashboard); Supabase signs that call itself.
 [functions.notify-signup]

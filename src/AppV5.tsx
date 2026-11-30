@@ -77,6 +77,8 @@ import MasteryRing from './ui/MasteryRing';
 import PracticeCalendar from './ui/PracticeCalendar';
 import SyncChoiceDialog from './ui/SyncChoiceDialog';
 import { columnStyle, useResponsiveLayout } from './ui/useResponsiveLayout';
+import TutorLessonScreen from './tutor/ui/TutorLessonScreen';
+import type { NewWord } from './tutor/types';
 import {
   analyzeLearningMaterial,
   evaluateTranslationAnswer,
@@ -1056,9 +1058,62 @@ export default function AppV5() {
     setScreen(nextScreen);
   }
 
+  // Opens the Lesson tab, where today's guided lesson (or Quick quiz) starts.
+  // Starting the quiz directly from here would bypass the guided lesson.
   function startLessonFromDashboard() {
-    setScreen('lesson');
-    startLesson();
+    changeScreen('lesson');
+  }
+
+  /**
+   * Applies flashcard grades produced by a guided lesson's warm-up. Addressed
+   * by deck id rather than the selected deck, because the learner may have
+   * switched decks while the lesson was paused.
+   */
+  function applyLessonCardGrades(deckId: string, grades: Map<string, Grade>) {
+    const reviewedAt = new Date();
+    setLibrary((current) => ({
+      ...current,
+      languages: current.languages.map((language) => ({
+        ...language,
+        decks: language.decks.map((deck) =>
+          deck.id === deckId
+            ? {
+                ...deck,
+                cards: deck.cards.map((card) => {
+                  const grade = grades.get(card.id);
+                  return grade ? applyReviewResult(card, grade, reviewedAt) : card;
+                }),
+              }
+            : deck,
+        ),
+      })),
+    }));
+  }
+
+  /** Adds words the learner picked in a lesson summary to the lesson's deck. */
+  function addLessonWords(deckId: string, words: NewWord[]) {
+    setLibrary((current) => ({
+      ...current,
+      languages: current.languages.map((language) => ({
+        ...language,
+        decks: language.decks.map((deck) => {
+          if (deck.id !== deckId) return deck;
+          const existing = new Set(deck.cards.map((card) => normalizeAnswer(card.term)));
+          const fresh = words
+            .filter((word) => !existing.has(normalizeAnswer(word.term)))
+            .map((word) =>
+              normalizeCard({
+                id: createId('lesson'),
+                term: word.term,
+                translation: word.translation,
+                example: word.example,
+                exampleTranslation: word.exampleTranslation,
+              }),
+            );
+          return { ...deck, cards: [...fresh, ...deck.cards] };
+        }),
+      })),
+    }));
   }
 
   function toggleCardTranslation() {
@@ -2348,7 +2403,7 @@ export default function AppV5() {
             <View style={styles.dailyStartTextBlock}>
               <Text style={styles.dailyStartButtonText}>Start a lesson</Text>
               <Text style={styles.dailyStartButtonSubtext} numberOfLines={1}>
-                {selectedDeck?.name ?? 'Choose a deck'} - up to 10 questions
+                {selectedDeck?.name ?? 'Choose a deck'} - guided lesson or quick quiz
               </Text>
             </View>
           </Pressable>
@@ -3045,63 +3100,40 @@ export default function AppV5() {
           }
         />
 
-        {lessonStage === 'setup' ? (
-          <>
-            <View style={styles.lessonFocusPanel}>
-              <View style={styles.lessonFocusHeader}>
-                <View style={styles.lessonFocusIcon}>
-                  <BookOpen color="#1F5E59" size={24} strokeWidth={2.3} />
-                </View>
-                <View style={styles.lessonFocusCopy}>
-                  <Text style={styles.lessonFocusEyebrow}>SELECTED DECK</Text>
-                  <Text style={styles.lessonFocusTitle}>{selectedDeck?.name}</Text>
-                  <Text style={styles.lessonFocusSubtitle}>
-                    {selectedLanguage?.name} to {library.motherTongue}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.lessonSummary}>
-                <View style={styles.lessonMetric}>
-                  <Text style={styles.lessonMetricValue}>
-                    {Math.min(cards.length * 2, 10)}
-                  </Text>
-                  <Text style={styles.lessonMetricLabel}>Questions</Text>
-                </View>
-                <View style={styles.lessonMetric}>
-                  <Text style={styles.lessonMetricValue}>
-                    {Math.min(5, practicePhrases.length)}
-                  </Text>
-                  <Text style={styles.lessonMetricLabel}>Speaking</Text>
-                </View>
-                <View style={styles.lessonMetric}>
-                  <Text style={styles.lessonMetricValue}>{cards.length}</Text>
-                  <Text style={styles.lessonMetricLabel}>Deck cards</Text>
-                </View>
-              </View>
-
-              <ActionButton
-                disabled={!cards.length}
-                icon={Play}
-                kind="primary"
-                label="Start lesson"
-                onPress={startLesson}
-              />
-            </View>
-
-            <DisclosureRow
-              expanded={showLessonDeckPicker}
-              icon={Settings2}
-              onPress={() => setShowLessonDeckPicker((current) => !current)}
-              subtitle={`${selectedLanguage?.name} / ${selectedDeck?.name}`}
-              title="Change lesson deck"
-            />
-            {showLessonDeckPicker ? (
-              <View style={styles.panel}>
-                {renderTargetSelector('Lesson deck')}
-              </View>
-            ) : null}
-          </>
+        {lessonStage === 'setup' && selectedLanguage && selectedDeck ? (
+          <TutorLessonScreen
+            canUseAi={canUseAi}
+            cards={cards}
+            deckId={selectedDeck.id}
+            deckName={selectedDeck.name}
+            deckPicker={
+              <>
+                <DisclosureRow
+                  expanded={showLessonDeckPicker}
+                  icon={Settings2}
+                  onPress={() => setShowLessonDeckPicker((current) => !current)}
+                  subtitle={`${selectedLanguage.name} / ${selectedDeck.name}`}
+                  title="Change lesson deck"
+                />
+                {showLessonDeckPicker ? (
+                  <View style={styles.panel}>
+                    {renderTargetSelector('Lesson deck')}
+                  </View>
+                ) : null}
+              </>
+            }
+            languageId={selectedLanguage.id}
+            languageName={selectedLanguage.name}
+            motherTongue={library.motherTongue}
+            onAddWords={addLessonWords}
+            onApplyCardGrades={applyLessonCardGrades}
+            onNotice={setNotice}
+            onPlay={(text) => void playSentence(text)}
+            onQuickQuiz={startLesson}
+            onRecordActivity={recordActivity}
+            quickQuizSize={Math.min(cards.length * 2, 10)}
+            speakingText={speechLoadingText}
+          />
         ) : null}
 
         {lessonStage === 'exam' && question ? (

@@ -1,0 +1,180 @@
+import {
+  arrayOf,
+  BadRequest,
+  clean,
+  cleanLevel,
+  cleanList,
+  jsonResponse,
+  objectSchema,
+  oneOf,
+  requireFields,
+  serveAiFunction,
+  STRING,
+  STRINGS,
+} from '../_shared/aiHandler.ts';
+
+/**
+ * Generates the content of one guided lesson.
+ *
+ * The client's lesson planner has already decided the goal, level, grammar and
+ * target words; this function only writes material for that plan. The client
+ * validates the result deterministically before showing any of it.
+ */
+
+const EXERCISE_TYPES = [
+  'multiple_choice',
+  'cloze',
+  'word_order',
+  'translate',
+  'error_correction',
+  'conjugation',
+];
+
+const exerciseSchema = objectSchema({
+  type: oneOf(EXERCISE_TYPES),
+  instruction: STRING,
+  prompt: STRING,
+  options: STRINGS,
+  answer: STRING,
+  alternatives: STRINGS,
+  translation: STRING,
+  hint: STRING,
+  explanation: STRING,
+  grammarId: STRING,
+  targetWord: STRING,
+});
+
+const lessonSchema = objectSchema({
+  objective: STRING,
+  input: objectSchema({
+    kind: oneOf(['dialogue', 'story', 'text']),
+    title: STRING,
+    lines: arrayOf(
+      objectSchema({ speaker: STRING, text: STRING, translation: STRING }),
+    ),
+    glossary: arrayOf(
+      objectSchema({ form: STRING, lemma: STRING, translation: STRING, note: STRING }),
+    ),
+    questions: arrayOf(
+      objectSchema({
+        prompt: STRING,
+        options: STRINGS,
+        answer: STRING,
+        explanation: STRING,
+      }),
+    ),
+  }),
+  focus: objectSchema({
+    grammarId: STRING,
+    title: STRING,
+    explanation: STRING,
+    examples: arrayOf(objectSchema({ text: STRING, translation: STRING })),
+  }),
+  practice: arrayOf(exerciseSchema),
+  task: objectSchema({
+    kind: oneOf(['roleplay', 'writing']),
+    instructions: STRING,
+    aiRole: STRING,
+    opener: STRING,
+    openerTranslation: STRING,
+    successCriteria: STRINGS,
+  }),
+  newWords: arrayOf(
+    objectSchema({
+      term: STRING,
+      translation: STRING,
+      example: STRING,
+      exampleTranslation: STRING,
+    }),
+  ),
+});
+
+function system(learning: string, mother: string, level: string, count: number) {
+  return [
+    `You are an experienced teacher of ${learning} writing ONE short lesson for an adult learner at CEFR ${level} whose mother tongue is ${mother}.`,
+    'The lesson plan (goal, grammar points, target words) is decided already. Write content for exactly that plan; do not change the goal.',
+    '',
+    'General rules:',
+    `- Everything the learner reads as an instruction, hint, explanation, translation or objective is written in ${mother}. Lesson material is in ${learning}.`,
+    `- Write natural, correct, standard ${learning} with full correct orthography (accents included). No transliteration.`,
+    '- Keep material at or slightly below the level: short sentences, very common words. Use the target words naturally (inflect them as grammar requires); the known words may be used freely.',
+    '',
+    'objective: one sentence starting the equivalent of "By the end of this lesson you will be able to".',
+    '',
+    'input: comprehensible reading. For a roleplay goal write a dialogue of 6-10 short lines between two named speakers in the goal situation; for a writing goal write a short story or text of 5-8 sentences (one sentence per line, speaker empty). At least 90% of words must be target words, known words or extremely common words for the level. Give each line a natural translation.',
+    'input.glossary: one entry for EVERY distinct content word and short expression in the text, with form EXACTLY as it appears in the text (same accents and case), its dictionary lemma, translation, and a short grammar note when useful (e.g. case or tense) or empty.',
+    'input.questions: 2-3 comprehension multiple-choice questions about the text, written in the learning language at the learner\'s level, each with 3 options and the answer copied exactly from the options.',
+    '',
+    'focus: ONE grammar point from the plan, illustrated by the text. Practical explanation of at most 120 words, with 3-4 short examples (with translations). grammarId is the id from the plan.',
+    '',
+    `practice: exactly ${count} exercises, ordered from easy (recognition) to hard (free production), using at least 4 different types and the target words. Field use per type:`,
+    '- multiple_choice: prompt = question or sentence; options = 3 choices; answer = exact copy of the correct option.',
+    '- cloze: prompt = target-language sentence with exactly one blank written as ___; answer = the missing word(s); alternatives = other fully correct fillers.',
+    '- conjugation: like cloze, but the blank is a verb form; put the infinitive/lemma in brackets after the blank, e.g. "Χθες ___ (πηγαίνω) στη θάλασσα."',
+    '- word_order: answer = a correct sentence of 4-8 words; options = exactly the same words, shuffled.',
+    `- translate: prompt = a sentence in ${mother}; answer = its natural ${learning} translation; alternatives = other correct translations.`,
+    '- error_correction: prompt = a target-language sentence with exactly one typical learner error related to the grammar point; answer = the corrected sentence.',
+    `For every exercise: instruction (short, in ${mother}); hint that helps without giving the answer away; explanation of why the answer is right; translation = ${mother} meaning of the complete correct sentence; grammarId from the plan or empty; targetWord = the target word practised or empty. Unused fields are empty strings or empty arrays.`,
+    '',
+    `task: the real-life task from the plan. instructions tell the learner in ${mother} what to do (2-3 sentences). For roleplay: aiRole = who the tutor plays, opener = the tutor's first line in ${learning} that starts the conversation, openerTranslation its translation. For writing: aiRole = "a friendly teacher", opener and openerTranslation empty. successCriteria = 2-3 short, observable criteria in ${mother} (e.g. "used the past tense at least 3 times").`,
+    '',
+    'newWords: 2-4 useful words or expressions that appear in the text but are not target or known words, with an example sentence and its translation.',
+  ].join('\n');
+}
+
+serveAiFunction(async (body, ai, request) => {
+  const learningLanguage = clean(body.learningLanguage, 60);
+  const motherTongue = clean(body.motherTongue, 60);
+  const level = cleanLevel(body.level);
+  const goal = (body.goal && typeof body.goal === 'object' ? body.goal : {}) as Record<string, unknown>;
+  const canDo = clean(goal.canDo, 200);
+
+  requireFields({ learningLanguage, motherTongue, 'goal.canDo': canDo });
+
+  const grammar = (Array.isArray(goal.grammar) ? goal.grammar : [])
+    .map((item) => {
+      const point = (item ?? {}) as Record<string, unknown>;
+      return { id: clean(point.id, 60), label: clean(point.label, 120) };
+    })
+    .filter((point) => point.id && point.label)
+    .slice(0, 3);
+  const targetWords = (Array.isArray(body.targetWords) ? body.targetWords : [])
+    .map((item) => {
+      const word = (item ?? {}) as Record<string, unknown>;
+      return {
+        term: clean(word.term, 80),
+        translation: clean(word.translation, 120),
+        role: clean(word.role, 10),
+      };
+    })
+    .filter((word) => word.term)
+    .slice(0, 12);
+  const exerciseCount = Math.min(
+    10,
+    Math.max(5, Number(body.exerciseCount) || 8),
+  );
+
+  if (!grammar.length) throw new BadRequest('goal.grammar is required.');
+
+  const lesson = await ai.structured<Record<string, unknown>>({
+    name: 'guided_lesson',
+    schema: lessonSchema,
+    system: system(learningLanguage, motherTongue, level, exerciseCount),
+    user: {
+      goal: {
+        canDo,
+        topic: clean(goal.topic, 80),
+        scenario: clean(goal.scenario, 300),
+        taskKind: clean(goal.taskKind, 10) === 'writing' ? 'writing' : 'roleplay',
+      },
+      grammarPoints: grammar,
+      targetWords,
+      knownWords: cleanList(body.knownTerms, 60, 80),
+      interests: cleanList(body.interests, 6, 60),
+    },
+    // Well above a typical generation, still under the Edge Function limit.
+    timeoutMs: 110_000,
+  });
+
+  return jsonResponse({ lesson }, 200, request);
+});

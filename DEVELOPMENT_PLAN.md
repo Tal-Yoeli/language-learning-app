@@ -8,7 +8,7 @@ in the Phase 0 conversation on 2026-11-30; its requirements are summarised in
 | Phase | Status | Approved |
 | --- | --- | --- |
 | 0 — Project analysis | **Done** (2026-11-30) | — |
-| 1 — Lesson engine MVP | Waiting for approval + answers to §7 | ☐ |
+| 1 — Lesson engine MVP | **Implemented and deployed** (2026-11-30); awaiting your test | ☑ (started 2026-11-30) |
 | 2 — Learner model & adaptivity | Not started | ☐ |
 | 3 — Progress tab & navigation | Not started | ☐ |
 | 4 — Audio & AI tutor | Not started | ☐ |
@@ -281,7 +281,7 @@ for future effectiveness metrics.
 
 ## 6. Phased implementation plan (adapted to this codebase)
 
-### Phase 1 — Lesson engine MVP (next, awaiting approval)
+### Phase 1 — Lesson engine MVP (implemented; report in §8)
 
 Goal: one high-quality 6-stage lesson, end to end, for the selected language
 and deck.
@@ -356,7 +356,7 @@ performance, feedback collection, effectiveness metrics.
 
 ---
 
-## 7. Open decisions (needed before Phase 1)
+## 7. Decisions (D1–D6 approved as recommended on 2026-11-30)
 
 - **D1 — Do lessons update flashcard scheduling?** Recommendation: only the
   warm-up recall items update SRS (good/again, as today); everything else is
@@ -377,8 +377,134 @@ performance, feedback collection, effectiveness metrics.
 
 ---
 
-## 8. Change history
+## 8. Phase 1 report (2026-11-30)
+
+### What was built
+
+A six-stage guided lesson in the Lesson tab, built around one can-do goal and
+the words of the active deck:
+
+1. **Warm-up** (local, instant): up to 5 recall items from the deck, weak
+   words first, alternating recognition and recall. Only this stage updates
+   flashcard scheduling (D1): first-try success = `good`, success after a
+   retry or hint = `hard`, failure or reveal = `again`.
+2. **Reading**: AI dialogue or story with tap-a-word gloss (glossary returned
+   by the generator, deck words as fallback, no per-tap API calls), per-line
+   translation reveal, per-line audio (existing TTS and cache), then 2-3
+   comprehension questions.
+3. **Language focus**: one grammar point, short explanation in Hebrew,
+   examples with listen and reveal.
+4. **Practice**: 6-10 exercises, easy to hard: multiple choice, cloze,
+   conjugation, word order (tap tiles), translation, error correction. A wrong
+   answer gives "try again" plus a hint; a second miss shows the answer and
+   explanation. "I don't know" and "my answer was right, count it" are always
+   available.
+5. **Real-life task**: AI role-play (the tutor corrects only errors that block
+   meaning or relate to the goal) or a short writing task, then structured
+   feedback (achieved / partly / not yet, criteria, used well, corrections).
+6. **Summary**: on-your-own vs with-help score, minutes, strengths, main
+   mistakes, next-step recommendation (the brief's thresholds; it never changes
+   the level), new words to add to the deck (checkboxes), difficulty and
+   enjoyment rating. Finishing records history, XP and daily progress.
+
+Also: a lesson overview with the suggested goal, level (A1/A2/B1,
+self-declared), goal picker, resume card, "drop it and start a new lesson",
+and recent lessons. **Quick quiz** keeps the old translation quiz (D3).
+Pause and skip-stage controls. Resume after leaving the tab or closing the
+app. Content is generated in the background while the warm-up runs.
+
+### Architecture as implemented
+
+| Module | Role (brief §10) |
+| --- | --- |
+| `src/tutor/curriculum.ts` | Curriculum Manager (data: Greek A1-B1 plus generic) |
+| `src/tutor/planner.ts` | Lesson Planner (goal, 70/20/10 words, warm-up) |
+| `supabase/functions/generate-lesson` | AI Lesson Generator (strict JSON schema) |
+| `src/tutor/validator.ts` | Content Validator (deterministic) |
+| `src/tutor/evaluator.ts`, `supabase/functions/evaluate-answer` | Answer evaluation: local first, AI only for open sentences, 7 verdict categories |
+| `supabase/functions/tutor-turn` | Role-play turns and task feedback (reusable for the Phase 4 AI chat) |
+| `src/tutor/assessment.ts` | Assessment: scoring, recommendation, warm-up grades, error records |
+| `src/tutor/state.ts`, `tutorStore.ts`, `generation.ts` | Persistence (AsyncStorage `language-learning/tutor/v1`) and background generation |
+| `src/tutor/api.ts` | Client wrappers that coerce responses |
+| `src/tutor/ui/*` | Overview, lesson flow, stages, exercise runner, UI kit |
+| `supabase/functions/_shared/aiHandler.ts` | Shared auth / budget / refund lifecycle for the new functions |
+
+Data recorded per lesson (for Phase 2 and brief §14): every attempt (verdict
+category, tries, hints, reveal, first wrong answer, skill, strand); error
+records (type, grammar topic, word, answer, correction, hint used, date);
+active minutes (idle gaps excluded); skipped stages; task outcome; rating;
+completed vs abandoned.
+
+### Files changed
+
+- New: `src/tutor/**`, `supabase/functions/generate-lesson`, `evaluate-answer`,
+  `tutor-turn`, `supabase/functions/_shared/aiHandler.ts`, `tests/tutor.test.mts`.
+- Modified: `src/AppV5.tsx` (Lesson tab setup panel replaced by the tutor
+  screen; two callbacks for warm-up grades and new words; Today's "Start a
+  lesson" now opens the Lesson tab instead of starting the quiz directly),
+  `src/lib/aiFunctions.ts` (exports `invokeFunction`),
+  `supabase/functions/_shared/openai.ts` (optional timeout parameter, default
+  unchanged), `supabase/config.toml` (3 functions, JWT verified),
+  `package.json` (test script), `DEPLOYMENT.md` (deploy commands).
+- No database migration. No new dependencies. Flashcard engine untouched.
+
+### Tests
+
+- `npm run test:learning`: **112/112 pass** (74 existing plus 38 new: planner
+  mix and fallbacks, goal choice, curriculum levels, validator rules, accent /
+  typo / conjugation policy, offline evaluation, scoring thresholds, warm-up
+  grades, error collection including first-try mistakes, active time, state
+  resume / pruning / corrupt-data hydration).
+- `npx tsc --noEmit`: pass. Edge Functions type-checked against a Deno shim: pass.
+- Manual run of the web build at desktop and 375 px phone width. The new
+  functions are not deployed yet, so a realistic validated Greek lesson was
+  injected into local storage. Covered: every stage, retry / hint / reveal,
+  accent leniency, strict conjugation, tap-to-gloss, resume after reload,
+  warm-up grades reaching card scheduling, a new word added to the deck,
+  history / XP / daily goal, error states for generation and chat, and a Quick
+  quiz regression check. One bug was found and fixed: Greek sentences ending in
+  a Hebrew gloss were laid out right-to-left.
+
+### Not yet verified
+
+- Real AI output: the three Edge Functions were deployed on 2026-11-30 and
+  reject unauthenticated calls (401, checked), but no signed-in lesson has run
+  yet, so generation latency and Greek quality are unmeasured.
+- iPhone via Expo Go (only the web build was exercised).
+
+### How to try it
+
+1. (Done 2026-11-30) The three functions are deployed (`DEPLOYMENT.md` §1.4).
+2. Run the app, choose the Greek deck, open **Lesson**, pick a level and goal,
+   then **Start lesson**. Try pausing mid-lesson, switching tabs and resuming.
+3. Try wrong answers, hints, "I don't know", "count it", skipping a stage;
+   check the summary and the word added to the deck.
+
+### Known limitations
+
+- Lesson data is stored on the device only (D4), and is not in backup or sync yet.
+- Leaving the Lesson tab returns to the overview (one tap to resume).
+- The curriculum covers A1-B1 goals only; interests are not used yet (Phase 5).
+- Content quality depends on the model. Validation catches structure, not
+  grammar; the learner can override any verdict.
+- A lesson costs roughly 1 generation, a few answer checks and 4-8 tutor
+  turns. The owner is budget-exempt; other users' monthly budget would limit
+  them (Phase 6).
+- Lesson length is fixed at about 20 minutes (5 and 30 minute variants later).
+
+### Suggested next step (Phase 2)
+
+A learner model built from the recorded attempts and errors: per-skill and
+per-grammar-topic estimates with an explicit "not assessed" state, word
+knowledge types, a difficulty controller, a planner that uses weak grammar
+topics and forgotten words, and the additive `user_state` migration that syncs
+lesson data.
+
+---
+
+## 9. Change history
 
 | Date | Phase | Change |
 | --- | --- | --- |
-| 2026-11-30 | 0 | Project analysed; this plan created. No code changed. Test baseline 74/74. |
+| 2026-11-30 | 0 | Project analysed; this plan created. No code changed. Test baseline 74/74. Restore point: tag `phase-0-baseline`. |
+| 2026-11-30 | 1 | Guided lesson engine (6 stages), 3 Edge Functions, local lesson store, 38 new tests (112/112). Functions deployed to Supabase the same day. |
