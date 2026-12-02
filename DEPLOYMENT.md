@@ -144,11 +144,13 @@ and Quick quiz is unaffected.
 
 **Lesson-data sync (tutor upgrade, Phase 2).** One additive migration adds
 `user_state.tutor` and `tutor_updated_at` (see the file for backup and
-rollback notes):
+rollback notes). Apply it the same way as the earlier ones: open **SQL
+Editor** in the Supabase dashboard, paste and run
+`supabase/migrations/20261202000000_user_state_tutor.sql`.
 
-```powershell
-npx supabase db push --project-ref gxawhrkctjhneasimoek
-```
+Do **not** use `supabase db push` here unless `supabase migration list`
+shows the earlier migrations as applied: they were run through the SQL
+Editor, so `db push` would try to run all of them again.
 
 Until it is applied, lesson data simply stays on each device; nothing else is
 affected.

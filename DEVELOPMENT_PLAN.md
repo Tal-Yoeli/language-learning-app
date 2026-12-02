@@ -594,7 +594,8 @@ web build with a saved lesson containing the original problems.
 
 - Apply the migration (sync stays off until then) and redeploy
   `generate-lesson` and `evaluate-answer` (4 options, stricter hints,
-  adaptive brief). Commands in `DEPLOYMENT.md` §1.4.
+  adaptive brief). Steps in `DEPLOYMENT.md` §1.4 (migration via the SQL
+  Editor, not `db push`: earlier migrations were applied by hand).
 - Not verified: real AI lesson with the adaptive brief, the in-app keyboard on
   a physical phone (iOS Safari and Expo Go), sync between two real devices.
 
