@@ -12,7 +12,12 @@ import type { ActivityEvent } from '../../lib/engagement';
 import type { Grade } from '../../lib/learning';
 import { buildHistoryEntry, scoreAttempts } from '../assessment';
 import { curriculumFor, goalsForLevel } from '../curriculum';
-import { chooseGoal, createLesson, planLesson, type PlannerCard } from '../planner';
+import {
+  buildLearnerModel,
+  levelUpSuggestion,
+  supportFor,
+} from '../learnerModel';
+import { chooseAdaptiveGoal, createLesson, planLesson, type PlannerCard } from '../planner';
 import {
   activeLessonFor,
   addLesson,
@@ -23,6 +28,7 @@ import {
 import { loadTutorState, updateTutorState, useTutorState } from '../tutorStore';
 import { STAGES, type CefrLevel, type LessonRating, type NewWord } from '../types';
 import { Body, Button, Card, Chip, colors, Eyebrow, Row, styles as kit, Title } from './kit';
+import LearnerProfile from './LearnerProfile';
 import LessonFlow from './LessonFlow';
 import { TUTOR_BUILD } from '../version';
 
@@ -93,11 +99,21 @@ export default function TutorLessonScreen({
   );
   const curriculum = useMemo(() => curriculumFor(languageName), [languageName]);
   const goals = useMemo(() => goalsForLevel(curriculum, level), [curriculum, level]);
-  const suggested = useMemo(
-    () => chooseGoal(curriculum, level, history),
-    [curriculum, level, history],
+  // Rebuilt from stored evidence whenever history or the deck changes; cheap
+  // at this scale and never out of sync with what was recorded.
+  const model = useMemo(
+    () => buildLearnerModel({ history: state.history, languageId, languageName, cards }),
+    [state.history, languageId, languageName, cards],
   );
-  const goal = goals.find((item) => item.id === goalId) ?? suggested;
+  const suggestion = useMemo(
+    () => chooseAdaptiveGoal(curriculum, level, history, model),
+    [curriculum, level, history, model],
+  );
+  const suggested = suggestion.goal;
+  const chosenByLearner = goals.find((item) => item.id === goalId && item.id !== suggested.id);
+  const goal = chosenByLearner ?? suggested;
+  const support = supportFor(model);
+  const levelUp = levelUpSuggestion(model, level);
 
   // Opening another deck or language returns to the overview.
   useEffect(() => {
@@ -112,7 +128,10 @@ export default function TutorLessonScreen({
       languageName,
       level,
       history,
-      goalId: goal.id,
+      model,
+      // Only an explicit choice overrides the planner, so its reasons (e.g.
+      // revisiting a weak topic) are kept for the suggested lesson.
+      goalId: chosenByLearner?.id,
     });
     const lesson = createLesson({
       plan,
@@ -221,6 +240,18 @@ export default function TutorLessonScreen({
             </View>
           </Row>
           <Body muted>{goal.scenario}</Body>
+          {!chosenByLearner ? (
+            <View style={local.reasons}>
+              {suggestion.reasons.map((reason) => (
+                <Text key={reason} style={local.reason}>{`• ${reason}`}</Text>
+              ))}
+              {support === 'more' ? (
+                <Text style={local.reason}>• Recent lessons were demanding, so this one gives more support.</Text>
+              ) : support === 'stretch' ? (
+                <Text style={local.reason}>• You have been doing very well, so this one asks a bit more of you.</Text>
+              ) : null}
+            </View>
+          ) : null}
           <Row wrap>
             {goal.grammar.map((point) => (
               <Text key={point.id} style={local.tag}>{point.label}</Text>
@@ -311,6 +342,13 @@ export default function TutorLessonScreen({
         <Button disabled={!cards.length} icon={BookOpen} label="Start quick quiz" onPress={onQuickQuiz} />
       </Card>
 
+      <LearnerProfile
+        level={level}
+        levelUp={levelUp}
+        model={model}
+        onLevelUp={(next) => updateTutorState((current) => setLevel(current, languageId, next))}
+      />
+
       {deckPicker}
 
       {history.length ? (
@@ -344,6 +382,8 @@ export default function TutorLessonScreen({
 
 const local = StyleSheet.create({
   stack: { gap: 16 },
+  reasons: { gap: 3 },
+  reason: { color: colors.teal, fontSize: 14, fontWeight: '700', lineHeight: 20 },
   build: { color: colors.faint, fontSize: 11, textAlign: 'center' },
   center: { padding: 40, alignItems: 'center' },
   levelBadge: {

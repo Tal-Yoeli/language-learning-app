@@ -1,6 +1,14 @@
-import { cardStrength, isDue, practiceWeight } from '../lib/learning.ts';
+import { cardStrength, isDue, normalizeAnswer, practiceWeight } from '../lib/learning.ts';
 import { curriculumFor, goalsForLevel } from './curriculum.ts';
+import { dominantScript, scriptForLanguage } from './language.ts';
+import {
+  supportFor,
+  weakGrammar,
+  wordsToReinforce,
+  type LearnerModel,
+} from './learnerModel.ts';
 import type {
+  Support,
   CefrLevel,
   CurriculumGoal,
   Lesson,
@@ -99,18 +107,38 @@ export function selectTargetWords(
     max = MAX_TARGET_WORDS,
     now = new Date(),
     random = Math.random,
-  }: { max?: number; now?: Date; random?: () => number } = {},
+    reinforce = [],
+  }: {
+    max?: number;
+    now?: Date;
+    random?: () => number;
+    /** Normalised terms the learner model says need another pass. */
+    reinforce?: string[];
+  } = {},
 ): TargetWord[] {
   const usable = cards.filter((card) => card.term.trim());
+  const boosted = new Set(reinforce);
+  // Words the learner got wrong in recent lessons count as weak even when
+  // their flashcard looks fine: the card tests recognition, the lesson use.
+  const roleOf = (card: PlannerCard): WordRole =>
+    boosted.has(normalizeAnswer(card.term)) ? 'weak' : wordRole(card);
   const total = Math.min(max, usable.length);
   if (!total) return [];
 
   const byWeight = (a: PlannerCard, b: PlannerCard) =>
     practiceWeight(b, now) - practiceWeight(a, now);
   const pools: Record<WordRole, PlannerCard[]> = {
-    familiar: usable.filter((card) => wordRole(card) === 'familiar'),
-    weak: usable.filter((card) => wordRole(card) === 'weak').sort(byWeight),
-    new: usable.filter((card) => wordRole(card) === 'new'),
+    familiar: usable.filter((card) => roleOf(card) === 'familiar'),
+    weak: usable
+      .filter((card) => roleOf(card) === 'weak')
+      .sort((a, b) => {
+        // Reinforced words first, then by flashcard weakness.
+        const boost =
+          Number(boosted.has(normalizeAnswer(b.term))) -
+          Number(boosted.has(normalizeAnswer(a.term)));
+        return boost || byWeight(a, b);
+      }),
+    new: usable.filter((card) => roleOf(card) === 'new'),
   };
 
   const quota: Record<WordRole, number> = {
@@ -199,28 +227,115 @@ export function buildWarmup(cards: PlannerCard[]): WarmupItem[] {
   });
 }
 
+type HistoryForPlanning = Pick<
+  LessonHistoryEntry,
+  'goalId' | 'completedAt' | 'status'
+> & { focusGrammarId?: string };
+
+/**
+ * Picks the goal and says why. A weak grammar topic is revisited through a
+ * goal that uses it — but never twice in a row, so new material keeps coming
+ * (the brief's 70/20/10 balance at the level of lessons).
+ */
+export function chooseAdaptiveGoal(
+  goals: CurriculumGoal[],
+  level: CefrLevel,
+  history: HistoryForPlanning[],
+  model: LearnerModel | null,
+): { goal: CurriculumGoal; focusGrammarId: string; reasons: string[] } {
+  const completed = history.filter((entry) => entry.status === 'completed');
+  const last = completed.reduce<HistoryForPlanning | null>(
+    (latest, entry) =>
+      !latest || Date.parse(entry.completedAt) > Date.parse(latest.completedAt) ? entry : latest,
+    null,
+  );
+  const candidates = goalsForLevel(goals, level);
+
+  if (!last?.focusGrammarId) {
+    for (const topic of weakGrammar(model)) {
+      const review = candidates.filter((goal) =>
+        goal.grammar.some((point) => point.id === topic.id),
+      );
+      if (!review.length) continue;
+      const goal = chooseGoal(review, level, history);
+      const percent = Math.round((topic.mastery.score ?? 0) * 100);
+      return {
+        goal,
+        focusGrammarId: topic.id,
+        reasons: [`Revisiting “${topic.label}”: about ${percent}% right on your own so far.`],
+      };
+    }
+  }
+
+  const goal = chooseGoal(goals, level, history);
+  const done = completed.some((entry) => entry.goalId === goal.id);
+  return {
+    goal,
+    focusGrammarId: '',
+    reasons: [done ? `Practising a goal you have done before, at ${level}.` : `Next new goal at ${level}.`],
+  };
+}
+
+const EXERCISES_BY_SUPPORT: Record<Support, number> = { more: 7, standard: 8, stretch: 9 };
+
 export function planLesson({
   cards,
   languageName,
   level,
   history,
   goalId,
+  model = null,
   now = new Date(),
   random = Math.random,
 }: {
   cards: PlannerCard[];
   languageName: string;
   level: CefrLevel;
-  history: Array<Pick<LessonHistoryEntry, 'goalId' | 'completedAt' | 'status'>>;
+  history: HistoryForPlanning[];
   goalId?: string;
+  model?: LearnerModel | null;
   now?: Date;
   random?: () => number;
 }): LessonPlan {
   const goals = curriculumFor(languageName);
-  const goal =
-    (goalId && goals.find((item) => item.id === goalId)) ||
-    chooseGoal(goals, level, history);
-  const targetWords = selectTargetWords(cards, { now, random });
+  const chosen = goalId ? goals.find((item) => item.id === goalId) : undefined;
+  const adaptive = chosen
+    ? { goal: chosen, focusGrammarId: '', reasons: ['You chose this goal.'] }
+    : chooseAdaptiveGoal(goals, level, history, model);
+  const goal = adaptive.goal;
+  const reasons = [...adaptive.reasons];
+
+  const reinforce = wordsToReinforce(model);
+  const targetWords = selectTargetWords(cards, { now, random, reinforce });
+  const reinforced = targetWords.filter((word) =>
+    reinforce.includes(normalizeAnswer(word.term)),
+  ).length;
+  if (reinforced) {
+    reasons.push(
+      `Bringing back ${reinforced} word${reinforced === 1 ? '' : 's'} you found hard recently.`,
+    );
+  }
+
+  const support = supportFor(model);
+  if (support === 'more') {
+    reasons.push('Recent lessons were demanding, so this one gives more support.');
+  } else if (support === 'stretch') {
+    reasons.push('You have been doing very well, so this one asks a bit more of you.');
+  }
+
+  // Mistakes in the learning language get another chance inside the lesson.
+  const learningScript = scriptForLanguage(languageName);
+  const recycleErrors = (model?.recentErrors ?? [])
+    .filter(
+      (error) =>
+        error.response &&
+        error.correction &&
+        normalizeAnswer(error.response) !== normalizeAnswer(error.correction) &&
+        (!learningScript || dominantScript(error.correction) === learningScript),
+    )
+    .slice(0, 4)
+    .map((error) => ({ wrong: error.response, correct: error.correction }));
+
   const warmupCards = selectWarmupCards(cards, targetWords, { now });
   const targetIds = new Set(targetWords.map((word) => word.cardId));
   const knownTerms = cards
@@ -235,7 +350,11 @@ export function planLesson({
     targetWords,
     knownTerms,
     warmupCardIds: warmupCards.map((card) => card.id),
-    exerciseCount: DEFAULT_EXERCISE_COUNT,
+    exerciseCount: EXERCISES_BY_SUPPORT[support] ?? DEFAULT_EXERCISE_COUNT,
+    support,
+    focusGrammarId: adaptive.focusGrammarId,
+    recycleErrors,
+    reasons,
   };
 }
 
@@ -279,5 +398,9 @@ export function createLesson({
     exerciseCount: plan.exerciseCount,
     warmup: buildWarmup(warmupCards),
     content: null,
+    support: plan.support,
+    focusGrammarId: plan.focusGrammarId,
+    recycleErrors: plan.recycleErrors,
+    reasons: plan.reasons,
   };
 }

@@ -142,6 +142,17 @@ Until they are deployed, the app still works: the lesson warm-up runs, the
 rest of a guided lesson shows a "could not be prepared" message with Retry,
 and Quick quiz is unaffected.
 
+**Lesson-data sync (tutor upgrade, Phase 2).** One additive migration adds
+`user_state.tutor` and `tutor_updated_at` (see the file for backup and
+rollback notes):
+
+```powershell
+npx supabase db push --project-ref gxawhrkctjhneasimoek
+```
+
+Until it is applied, lesson data simply stays on each device; nothing else is
+affected.
+
 If a function reports the project is `INACTIVE`, resume the project in the
 dashboard first.
 

@@ -177,3 +177,17 @@ export function seededShuffle<T>(items: T[], seed: string): T[] {
   }
   return result;
 }
+
+/**
+ * Whether a text uses a word, allowing inflection for single words of five or
+ * more letters (τυρόπιτα / τυρόπιτες). Multi-word phrases must appear whole.
+ */
+export function textUsesWord(text: string, term: string) {
+  const word = normalizeAnswer(term);
+  const normalized = ` ${normalizeAnswer(text)} `;
+  if (!word) return false;
+  if (normalized.includes(` ${word} `)) return true;
+  if (word.includes(' ') || word.length < 5) return false;
+  const stem = word.slice(0, word.length - 2);
+  return normalized.split(' ').some((token) => token.length >= 4 && token.startsWith(stem));
+}

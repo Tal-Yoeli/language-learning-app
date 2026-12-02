@@ -21,6 +21,8 @@ export type TutorState = {
   version: 1;
   /** Self-declared CEFR level per language id (decision D5). */
   levels: Record<string, CefrLevel>;
+  /** When each level was last set, so sync keeps the newest choice. */
+  levelsUpdatedAt?: Record<string, string>;
   /** Most recent first. */
   lessons: Lesson[];
   progress: Record<string, LessonProgress>;
@@ -73,6 +75,13 @@ export function hydrateTutorState(value: unknown): TutorState {
         state.levels[languageId] = level as CefrLevel;
       }
     }
+  }
+  if (isObject(value.levelsUpdatedAt)) {
+    state.levelsUpdatedAt = Object.fromEntries(
+      Object.entries(value.levelsUpdatedAt).filter(
+        ([languageId, at]) => languageId in state.levels && typeof at === 'string',
+      ),
+    ) as Record<string, string>;
   }
 
   state.lessons = (Array.isArray(value.lessons) ? value.lessons : [])
@@ -217,6 +226,119 @@ export function setLevel(
   state: TutorState,
   languageId: string,
   level: CefrLevel,
+  now = new Date(),
 ): TutorState {
-  return { ...state, levels: { ...state.levels, [languageId]: level } };
+  return {
+    ...state,
+    levels: { ...state.levels, [languageId]: level },
+    levelsUpdatedAt: { ...state.levelsUpdatedAt, [languageId]: now.toISOString() },
+  };
+}
+
+const time = (value: string | undefined) => Date.parse(value ?? '') || 0;
+
+/**
+ * Combines the tutor documents of two devices. Unlike the library (last write
+ * wins), lessons are merged item by item, so finishing a lesson on the phone
+ * and another on the laptop keeps both:
+ *  - history and lessons: union by id; a completed entry beats an abandoned one;
+ *  - progress: the more recently updated copy, but "completed" is never undone;
+ *  - levels: the most recently set value per language.
+ * Pure and symmetric up to ties, so both devices converge on the same result.
+ */
+export function mergeTutorStates(local: TutorState, remote: TutorState): TutorState {
+  const levels: Record<string, CefrLevel> = { ...remote.levels, ...local.levels };
+  const levelsUpdatedAt: Record<string, string> = {
+    ...remote.levelsUpdatedAt,
+    ...local.levelsUpdatedAt,
+  };
+  for (const languageId of Object.keys(remote.levels)) {
+    const remoteAt = time(remote.levelsUpdatedAt?.[languageId]);
+    const localAt = time(local.levelsUpdatedAt?.[languageId]);
+    if (!(languageId in local.levels) || remoteAt > localAt) {
+      levels[languageId] = remote.levels[languageId];
+      if (remote.levelsUpdatedAt?.[languageId]) {
+        levelsUpdatedAt[languageId] = remote.levelsUpdatedAt[languageId];
+      }
+    }
+  }
+
+  const history = new Map<string, LessonHistoryEntry>();
+  for (const entry of [...remote.history, ...local.history]) {
+    const existing = history.get(entry.lessonId);
+    if (
+      !existing ||
+      (existing.status === 'abandoned' && entry.status === 'completed') ||
+      (existing.status === entry.status && time(entry.completedAt) > time(existing.completedAt))
+    ) {
+      history.set(entry.lessonId, entry);
+    }
+  }
+
+  const lessons = new Map<string, Lesson>();
+  for (const lesson of [...remote.lessons, ...local.lessons]) {
+    const existing = lessons.get(lesson.id);
+    // Keep whichever copy has the generated content (a synced copy of a
+    // finished lesson is stored without it).
+    if (!existing || (!existing.content && lesson.content)) lessons.set(lesson.id, lesson);
+  }
+
+  const progress: Record<string, LessonProgress> = {};
+  for (const id of new Set([...Object.keys(remote.progress), ...Object.keys(local.progress)])) {
+    const a = local.progress[id];
+    const b = remote.progress[id];
+    const newer = !a ? b : !b ? a : time(b.updatedAt) > time(a.updatedAt) ? b : a;
+    const completedAt = a?.completedAt || b?.completedAt || '';
+    progress[id] = { ...newer, completedAt };
+  }
+
+  const finished = (id: string) =>
+    Boolean(progress[id]?.completedAt) || history.has(id);
+  const ordered = Array.from(lessons.values()).sort(
+    (x, y) => time(y.createdAt) - time(x.createdAt),
+  );
+  const kept: Lesson[] = [];
+  let finishedKept = 0;
+  for (const lesson of ordered) {
+    if (!finished(lesson.id)) kept.push(lesson);
+    else if (finishedKept < MAX_STORED_LESSONS) {
+      kept.push(lesson);
+      finishedKept += 1;
+    }
+  }
+  const keptIds = new Set(kept.map((lesson) => lesson.id));
+
+  return {
+    version: 1,
+    levels,
+    levelsUpdatedAt,
+    lessons: kept,
+    progress: Object.fromEntries(
+      Object.entries(progress).filter(([id]) => keptIds.has(id)),
+    ),
+    history: Array.from(history.values())
+      .sort((x, y) => time(x.completedAt) - time(y.completedAt))
+      .slice(-MAX_HISTORY),
+  };
+}
+
+/**
+ * The copy that is uploaded: finished lessons travel without their generated
+ * content and per-answer detail (history already holds the evidence), which
+ * keeps the synced document small.
+ */
+export function syncableTutorState(state: TutorState): TutorState {
+  const finished = (id: string) => Boolean(state.progress[id]?.completedAt);
+  return {
+    ...state,
+    lessons: state.lessons.map((lesson) =>
+      finished(lesson.id) ? { ...lesson, content: null } : lesson,
+    ),
+    progress: Object.fromEntries(
+      Object.entries(state.progress).map(([id, entry]) => [
+        id,
+        entry.completedAt ? { ...entry, attempts: [], chat: [] } : entry,
+      ]),
+    ),
+  };
 }

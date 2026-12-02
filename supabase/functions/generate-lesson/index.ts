@@ -124,6 +124,30 @@ function system(learning: string, mother: string, level: string, count: number) 
   ].join('\n');
 }
 
+function adaptiveRules(support: string, focusLabel: string, hasMistakes: boolean) {
+  const rules: string[] = ['Adaptation for this learner (decided by the app from their results):'];
+  if (support === 'more') {
+    rules.push(
+      '- Give MORE SUPPORT: a shorter text (5-7 lines) with simpler sentences; mostly guided exercises (multiple choice, cloze, word order); at most two free-production items; a useful non-revealing hint wherever one is possible.',
+    );
+  } else if (support === 'stretch') {
+    rules.push(
+      '- STRETCH the learner: a slightly longer text (8-10 lines); at most two recognition items; more free production (translate, error_correction); hints only where really needed.',
+    );
+  }
+  if (focusLabel) {
+    rules.push(
+      `- This lesson revisits "${focusLabel}", which the learner finds hard: make it the language focus (use its grammarId) and practise it in at least half of the exercises.`,
+    );
+  }
+  if (hasMistakes) {
+    rules.push(
+      '- recentMistakes lists errors the learner made recently (learnerWrote -> correct). Include 1-2 exercises (error_correction or cloze) that give a fresh chance at the same points with DIFFERENT sentences; do not copy the sentences.',
+    );
+  }
+  return rules.length > 1 ? rules.join('\n') : '';
+}
+
 serveAiFunction(async (body, ai, request) => {
   const learningLanguage = clean(body.learningLanguage, 60);
   const motherTongue = clean(body.motherTongue, 60);
@@ -158,10 +182,26 @@ serveAiFunction(async (body, ai, request) => {
 
   if (!grammar.length) throw new BadRequest('goal.grammar is required.');
 
+  // Adaptive brief decided by the app's learner model, never by the model.
+  const support = ['more', 'stretch'].includes(clean(body.support, 10))
+    ? clean(body.support, 10)
+    : 'standard';
+  const focus = grammar.find((point) => point.id === clean(body.focusGrammarId, 60));
+  const recycleErrors = (Array.isArray(body.recycleErrors) ? body.recycleErrors : [])
+    .map((item) => {
+      const error = (item ?? {}) as Record<string, unknown>;
+      return { learnerWrote: clean(error.wrong, 160), correct: clean(error.correct, 160) };
+    })
+    .filter((error) => error.learnerWrote && error.correct)
+    .slice(0, 4);
+
   const lesson = await ai.structured<Record<string, unknown>>({
     name: 'guided_lesson',
     schema: lessonSchema,
-    system: system(learningLanguage, motherTongue, level, exerciseCount),
+    system: [
+      system(learningLanguage, motherTongue, level, exerciseCount),
+      adaptiveRules(support, focus?.label ?? '', recycleErrors.length > 0),
+    ].filter(Boolean).join('\n\n'),
     user: {
       goal: {
         canDo,
@@ -172,6 +212,8 @@ serveAiFunction(async (body, ai, request) => {
       grammarPoints: grammar,
       targetWords,
       knownWords: cleanList(body.knownTerms, 60, 80),
+      ...(focus ? { focusGrammar: focus } : {}),
+      ...(recycleErrors.length ? { recentMistakes: recycleErrors } : {}),
       interests: cleanList(body.interests, 6, 60),
     },
     // Well above a typical generation, still under the Edge Function limit.

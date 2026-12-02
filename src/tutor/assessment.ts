@@ -1,7 +1,10 @@
 import type { Grade } from '../lib/learning.ts';
 import { ACCEPTED_VERDICTS as ACCEPTED } from './types.ts';
+import { textUsesWord } from './language.ts';
 import type {
   Attempt,
+  EvidenceItem,
+  WordKnowledgeKind,
   ErrorRecord,
   Lesson,
   LessonHistoryEntry,
@@ -181,7 +184,80 @@ export function buildHistoryEntry(
     taskOverall: progress.taskFeedback?.overall ?? 'skipped',
     errors: collectErrors(progress),
     rating,
+    evidence: collectEvidence(lesson, progress),
+    focusGrammarId: lesson.focusGrammarId ?? '',
   };
+}
+
+export function attemptScore(attempt: Attempt) {
+  if (isIndependent(attempt)) return 1;
+  return attempt.accepted ? 0.5 : 0;
+}
+
+const TASK_SCORE = { achieved: 1, partly: 0.5, not_yet: 0 } as const;
+
+/**
+ * Turns one lesson into evidence records for the learner model. Only what was
+ * actually observed is recorded: a skipped stage adds nothing, and nothing is
+ * inferred about skills the lesson did not exercise.
+ */
+export function collectEvidence(
+  lesson: Lesson,
+  progress: LessonProgress,
+): EvidenceItem[] {
+  const directions = new Map(lesson.warmup.map((item) => [item.id, item.direction]));
+  const items: EvidenceItem[] = progress.attempts.map((attempt) => {
+    let knowledge: WordKnowledgeKind | '' = '';
+    if (attempt.stage === 'warmup') {
+      knowledge = directions.get(attempt.itemId) === 'to-learning' ? 'recall' : 'recognition';
+    } else if (attempt.stage === 'practice' && attempt.targetWord) {
+      knowledge = attempt.exerciseType === 'multiple_choice' ? 'recognition' : 'contextual';
+    }
+    return {
+      skill: attempt.skill,
+      grammarId: attempt.grammarId,
+      word: attempt.targetWord,
+      knowledge,
+      exerciseType: attempt.exerciseType,
+      score: attemptScore(attempt),
+      at: attempt.at,
+    };
+  });
+
+  const task = progress.taskFeedback;
+  const content = lesson.content;
+  if (task && content) {
+    const at = progress.updatedAt;
+    items.push({
+      skill: content.task.kind === 'writing' ? 'writing' : 'fluency',
+      grammarId: '',
+      word: '',
+      knowledge: '',
+      exerciseType: 'task',
+      score: TASK_SCORE[task.overall],
+      at,
+    });
+    // A target word the learner produced unprompted in the task is the
+    // strongest evidence of active vocabulary (brief §6, "active usage").
+    const learnerText = progress.chat
+      .filter((turn) => turn.role === 'learner')
+      .map((turn) => turn.text)
+      .join(' ');
+    for (const word of lesson.targetWords) {
+      if (learnerText && textUsesWord(learnerText, word.term)) {
+        items.push({
+          skill: 'vocabulary',
+          grammarId: '',
+          word: word.term,
+          knowledge: 'active',
+          exerciseType: 'task',
+          score: 1,
+          at,
+        });
+      }
+    }
+  }
+  return items;
 }
 
 /** Idle gaps longer than this are not counted as study time. */

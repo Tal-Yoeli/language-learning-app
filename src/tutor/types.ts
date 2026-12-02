@@ -78,6 +78,10 @@ export type LessonPlan = {
   knownTerms: string[];
   warmupCardIds: string[];
   exerciseCount: number;
+  support: Support;
+  focusGrammarId: string;
+  recycleErrors: Array<{ wrong: string; correct: string }>;
+  reasons: string[];
 };
 
 export type WarmupItem = {
@@ -191,7 +195,21 @@ export type Lesson = {
   warmup: WarmupItem[];
   /** Null until the generated content has arrived. */
   content: LessonContent | null;
+  /**
+   * Adaptive brief (Phase 2). Optional so lessons saved before it still load.
+   * `support` comes from the difficulty controller; `focusGrammarId` is set
+   * when the lesson revisits a weak topic; `recycleErrors` are recent
+   * mistakes the generator should give another chance at.
+   */
+  support?: Support;
+  focusGrammarId?: string;
+  recycleErrors?: Array<{ wrong: string; correct: string }>;
+  /** Plain-language reasons the planner chose this lesson, shown to the learner. */
+  reasons?: string[];
 };
+
+/** How much scaffolding a lesson gives; decided per learner, never by the AI. */
+export type Support = 'more' | 'standard' | 'stretch';
 
 export type LessonContent = {
   input: LessonInput;
@@ -346,6 +364,34 @@ export type LessonHistoryEntry = {
   taskOverall: TaskFeedback['overall'] | 'skipped';
   errors: ErrorRecord[];
   rating: LessonRating;
+  /**
+   * One record per answered item, the raw material of the learner model.
+   * Optional: entries saved before Phase 2 have none and simply add no
+   * evidence (they are never back-filled with guesses).
+   */
+  evidence?: EvidenceItem[];
+  /** Set when the lesson deliberately revisited a weak grammar topic. */
+  focusGrammarId?: string;
+};
+
+/** Which kind of word knowledge an answer demonstrates (brief §6). */
+export type WordKnowledgeKind =
+  | 'recognition'
+  | 'recall'
+  | 'contextual'
+  | 'active'
+  | 'listening';
+
+export type EvidenceItem = {
+  skill: Skill;
+  grammarId: string;
+  /** Target-language word practised, or ''. */
+  word: string;
+  knowledge: WordKnowledgeKind | '';
+  exerciseType: Attempt['exerciseType'] | 'task';
+  /** 1 = right on its own, 0.5 = right with help (retry, hint), 0 = not right. */
+  score: number;
+  at: string;
 };
 
 export type ErrorRecord = {
