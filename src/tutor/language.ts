@@ -115,19 +115,36 @@ function answerWords(answers: string[]) {
 
 /**
  * A hint or retry pointer gives the answer away when it contains the answer
- * itself or any of its content words (in any inflection sharing a stem).
+ * itself, any of its content words (in any inflection sharing a stem), or —
+ * when the hint is written in another alphabet — a quoted fragment that the
+ * answer starts with: "starts with ν" or "begins with Θα" make recall trivial.
  */
 export function revealsAnswer(text: string, answers: string[]) {
   const normalized = ` ${normalizeAnswer(text)} `;
   if (!normalized.trim()) return false;
   const tokens = normalized.split(' ').filter(Boolean);
 
-  return answerWords(answers).some((word) => {
+  const leaksWord = answerWords(answers).some((word) => {
     if (normalized.includes(` ${word} `)) return true;
     if (word.length < 5) return false;
     const stem = word.slice(0, word.length - 2);
     return tokens.some((token) => token.length >= 4 && token.startsWith(stem));
   });
+  if (leaksWord) return true;
+
+  // Fragments only count when quoted from the answer's alphabet inside a hint
+  // in another one; between same-alphabet languages ("a", "de") every short
+  // word would look like a prefix.
+  const answerScript = dominantScript(answers.join(' '));
+  if (!answerScript || dominantScript(text) === answerScript) return false;
+  const words = answers
+    .flatMap((answer) => normalizeAnswer(answer).split(' '))
+    .filter(Boolean);
+  return tokens.some(
+    (token) =>
+      dominantScript(token) === answerScript &&
+      words.some((word) => word.startsWith(token)),
+  );
 }
 
 /** Deterministic string hash (FNV-1a), for stable per-item shuffles. */

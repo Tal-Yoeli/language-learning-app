@@ -210,3 +210,11 @@ export function isAccepted(verdict: Verdict) {
     verdict === 'unnatural'
   );
 }
+
+/**
+ * A retry is meaningful only if at least three options remain after a miss;
+ * with fewer, the second try is a coin toss and measures luck, not knowledge.
+ */
+export function choiceRetryAllowed(optionCount: number) {
+  return optionCount - 1 >= 3;
+}

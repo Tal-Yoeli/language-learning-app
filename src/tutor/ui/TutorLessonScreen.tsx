@@ -24,6 +24,7 @@ import { loadTutorState, updateTutorState, useTutorState } from '../tutorStore';
 import { STAGES, type CefrLevel, type LessonRating, type NewWord } from '../types';
 import { Body, Button, Card, Chip, colors, Eyebrow, Row, styles as kit, Title } from './kit';
 import LessonFlow from './LessonFlow';
+import { TUTOR_BUILD } from '../version';
 
 /** Levels with curriculum content today (A1–B1); more arrive in Phase 5. */
 const OFFERED_LEVELS: CefrLevel[] = ['A1', 'A2', 'B1'];
@@ -335,12 +336,15 @@ export default function TutorLessonScreen({
             ))}
         </Card>
       ) : null}
+
+      <Text style={local.build}>{TUTOR_BUILD}</Text>
     </View>
   );
 }
 
 const local = StyleSheet.create({
   stack: { gap: 16 },
+  build: { color: colors.faint, fontSize: 11, textAlign: 'center' },
   center: { padding: 40, alignItems: 'center' },
   levelBadge: {
     borderRadius: 8,

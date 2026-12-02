@@ -5,11 +5,9 @@ import RotateCcw from 'lucide-react-native/icons/rotate-ccw';
 import Volume2 from 'lucide-react-native/icons/volume-2';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Platform,
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 
@@ -17,13 +15,13 @@ import { evaluateAnswerOnline } from '../api';
 import {
   answeredInWrongScript,
   dominantScript,
-  localeForLanguage,
   looksLikeLanguage,
   revealsAnswer,
   scriptForLanguage,
   seededShuffle,
 } from '../language';
 import {
+  choiceRetryAllowed,
   evaluateLocally,
   evaluateOffline,
   isAccepted,
@@ -39,6 +37,7 @@ import type {
   Strand,
 } from '../types';
 import { Button, colors, rtlStyle, styles as kit } from './kit';
+import TargetTextInput from './TargetTextInput';
 
 /**
  * Runs one checkable item — a warm-up recall, a comprehension question or a
@@ -152,7 +151,6 @@ export default function ExerciseRunner({
   const answerInMotherTongue =
     answerScript !== null && answerScript === scriptForLanguage(lesson.motherTongue);
   const answerLanguage = answerInMotherTongue ? lesson.motherTongue : lesson.languageName;
-  const keyboardLocale = localeForLanguage(answerLanguage);
   const accepted = Boolean(feedback && isAccepted(feedback.verdict)) || overridden;
   const builtSentence = tiles.map((index) => item.options[index]).join(' ');
 
@@ -211,7 +209,9 @@ export default function ExerciseRunner({
     if (isAccepted(result.verdict)) {
       setPhase('final');
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } else if (nextTries >= MAX_TRIES) {
+    } else if (nextTries >= MAX_TRIES || (isChoice && !choiceRetryAllowed(options.length))) {
+      // With three options, removing the wrong one leaves a coin toss: a
+      // second try would measure luck, not knowledge.
       setPhase('final');
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     } else {
@@ -363,26 +363,21 @@ export default function ExerciseRunner({
             ) : null}
           </View>
         ) : (
-          <TextInput
+          <TargetTextInput
             accessibilityLabel="Your answer"
-            autoCapitalize="none"
-            autoCorrect={false}
             editable={answering && !checking}
+            // The answer's language decides the keyboard: Greek keys for an
+            // answer in Greek, the phone's own keyboard for Hebrew.
+            languageName={answerLanguage}
             multiline={item.type === 'translate' || item.type === 'error_correction'}
             onChangeText={(text) => {
               setResponse(text);
               if (languageNote) setLanguageNote('');
             }}
-            onSubmitEditing={() => void check(response)}
+            onSubmit={() => void check(response)}
             placeholder="Type your answer"
-            placeholderTextColor={colors.faint}
-            returnKeyType="done"
-            blurOnSubmit
             style={[local.input, rtlStyle(response)]}
             value={response}
-            // Web only: tells the browser and on-screen keyboard which language
-            // to expect. Native apps cannot switch the keyboard from Expo Go.
-            {...(Platform.OS === 'web' && keyboardLocale ? { lang: keyboardLocale } : {})}
           />
         )}
       </View>

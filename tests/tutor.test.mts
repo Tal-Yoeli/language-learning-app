@@ -11,6 +11,7 @@ import {
   warmupGrades,
 } from '../src/tutor/assessment.ts';
 import { curriculumFor, goalsForLevel } from '../src/tutor/curriculum.ts';
+import { applyKey, layoutForLanguage } from '../src/tutor/keyboard.ts';
 import {
   answeredInWrongScript,
   localeForLanguage,
@@ -19,6 +20,7 @@ import {
   seededShuffle,
 } from '../src/tutor/language.ts';
 import {
+  choiceRetryAllowed,
   editDistance,
   evaluateLocally,
   evaluateOffline,
@@ -760,4 +762,71 @@ test('validator removes target-language guidance and rejects a Greek grammar exp
   assert.equal(validateLessonContent(badFocus, [], languages).content, null);
   // Without language information the old behaviour is unchanged.
   assert.ok(validateLessonContent(badFocus, []).content);
+});
+
+// ------------------------------------------- clue leaks (feedback round 2)
+
+test('hints that quote the start of the answer count as revealing', () => {
+  assert.equal(revealsAnswer('מתחיל ב-ν', ['νερό']), true);
+  assert.equal(revealsAnswer('התחל ב-Θα', ['Θα ήθελα μια τυρόπιτα.']), true);
+  assert.equal(revealsAnswer('המילה מתחילה באות ת', ['τυρόπιτα']), false, 'Hebrew letter names are not quoted Greek');
+  assert.equal(revealsAnswer('גוף שלישי יחיד', ['θέλει']), false);
+  // Same alphabet: short words are not treated as prefixes.
+  assert.equal(revealsAnswer('a polite form', ['agua por favor']), false);
+});
+
+test('multiple choice allows a second try only when it is not a coin toss', () => {
+  assert.equal(choiceRetryAllowed(3), false);
+  assert.equal(choiceRetryAllowed(4), true);
+  assert.equal(choiceRetryAllowed(2), false);
+});
+
+// ------------------------------------------------------ in-app keyboard
+
+
+const typed = (keys: Parameters<typeof applyKey>[1][], text = '') =>
+  keys.reduce(applyKey, {
+    text,
+    selection: { start: text.length, end: text.length },
+    shift: false,
+    pending: null,
+  });
+const ch = (value: string) => ({ kind: 'char' as const, value });
+
+test('a Greek layout exists for Greek only', () => {
+  assert.ok(layoutForLanguage('Greek'));
+  assert.equal(layoutForLanguage('Hebrew'), null);
+  assert.equal(layoutForLanguage('Klingon'), null);
+});
+
+test('the accent key puts a tonos on the next vowel, then switches off', () => {
+  const state = typed([ch('ν'), ch('ε'), ch('ρ'), { kind: 'accent' }, ch('ο'), ch('ς')]);
+  assert.equal(state.text, 'νερός');
+  assert.equal(state.pending, null);
+  // Pressing the accent twice cancels it.
+  assert.equal(typed([{ kind: 'accent' }, { kind: 'accent' }, ch('α')]).text, 'α');
+});
+
+test('diaeresis and accent combine, shift is one-shot, final sigma capitalises to Σ', () => {
+  assert.equal(typed([{ kind: 'diaeresis' }, ch('ι')]).text, 'ϊ');
+  assert.equal(typed([{ kind: 'shift' }, ch('θ'), ch('α')]).text, 'Θα');
+  assert.equal(typed([{ kind: 'shift' }, ch('ς')]).text, 'Σ');
+  assert.equal(typed([{ kind: 'shift' }, { kind: 'accent' }, ch('ο')]).text, 'Ό');
+});
+
+test('keys edit at the caret, and backspace handles selections', () => {
+  const middle = applyKey(
+    { text: 'θλω', selection: { start: 1, end: 1 }, shift: false, pending: null },
+    ch('έ'),
+  );
+  assert.equal(middle.text, 'θέλω');
+  assert.deepEqual(middle.selection, { start: 2, end: 2 });
+
+  const erased = applyKey(
+    { text: 'θέλω', selection: { start: 1, end: 3 }, shift: false, pending: null },
+    { kind: 'backspace' },
+  );
+  assert.equal(erased.text, 'θω');
+  assert.equal(typed([{ kind: 'backspace' }]).text, '', 'backspace on empty text is harmless');
+  assert.equal(typed([{ kind: 'space' }], 'Θα').text, 'Θα ');
 });
