@@ -3,8 +3,9 @@ import Check from 'lucide-react-native/icons/check';
 import Lightbulb from 'lucide-react-native/icons/lightbulb';
 import RotateCcw from 'lucide-react-native/icons/rotate-ccw';
 import Volume2 from 'lucide-react-native/icons/volume-2';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -13,6 +14,15 @@ import {
 } from 'react-native';
 
 import { evaluateAnswerOnline } from '../api';
+import {
+  answeredInWrongScript,
+  dominantScript,
+  localeForLanguage,
+  looksLikeLanguage,
+  revealsAnswer,
+  scriptForLanguage,
+  seededShuffle,
+} from '../language';
 import {
   evaluateLocally,
   evaluateOffline,
@@ -94,6 +104,8 @@ export default function ExerciseRunner({
   const [wrongOptions, setWrongOptions] = useState<string[]>([]);
   const [overridden, setOverridden] = useState(false);
   const [firstTry, setFirstTry] = useState<{ response: string; feedback: Feedback } | null>(null);
+  // "Answer in Greek": shown instead of spending a try on the wrong alphabet.
+  const [languageNote, setLanguageNote] = useState('');
   const checkId = useRef(0);
 
   // A new item starts clean. Keyed on id so re-renders keep the state.
@@ -110,16 +122,49 @@ export default function ExerciseRunner({
     setWrongOptions([]);
     setOverridden(false);
     setFirstTry(null);
+    setLanguageNote('');
   }, [item.id]);
 
   const isChoice = item.type === 'multiple_choice';
   const isOrder = item.type === 'word_order';
+  const answers = [item.answer, ...item.alternatives];
+
+  // Generators tend to list the right option first. A shuffle seeded by the
+  // item keeps the order stable across re-renders and resumes, and also fixes
+  // lessons that were saved before this check existed.
+  const options = useMemo(
+    () => (isChoice ? seededShuffle(item.options, `${item.id}|${item.prompt}`) : item.options),
+    [isChoice, item.id, item.prompt, item.options],
+  );
+
+  // Guidance must be in the mother tongue and must not contain the answer.
+  // Checked again here because lessons saved earlier were not validated for it.
+  const native = (text: string) =>
+    looksLikeLanguage(text, lesson.motherTongue, lesson.languageName) ? text : '';
+  const instruction = native(item.instruction);
+  const explanation = native(item.explanation);
+  const translation = native(item.translation);
+  const hint = item.hint && !revealsAnswer(item.hint, answers) ? native(item.hint) : '';
+
+  // Keyboard hint: the answer's language decides it, so a recall into Greek
+  // asks for Greek and a translation back into Hebrew asks for Hebrew.
+  const answerScript = dominantScript(item.answer);
+  const answerInMotherTongue =
+    answerScript !== null && answerScript === scriptForLanguage(lesson.motherTongue);
+  const answerLanguage = answerInMotherTongue ? lesson.motherTongue : lesson.languageName;
+  const keyboardLocale = localeForLanguage(answerLanguage);
   const accepted = Boolean(feedback && isAccepted(feedback.verdict)) || overridden;
   const builtSentence = tiles.map((index) => item.options[index]).join(' ');
 
   async function check(value: string) {
     const answer = value.trim();
     if (!answer || checking || phase === 'final') return;
+
+    if (!isChoice && !isOrder && answeredInWrongScript(answer, item.answer)) {
+      setLanguageNote(`Write your answer in ${answerLanguage}.`);
+      return;
+    }
+    setLanguageNote('');
 
     const id = ++checkId.current;
     setChecking(true);
@@ -233,7 +278,7 @@ export default function ExerciseRunner({
     <View style={local.wrap}>
       <View style={local.promptCard}>
         <Text style={local.instruction}>
-          {promptLabel || item.instruction || 'Answer'}
+          {promptLabel || instruction || 'Answer'}
         </Text>
         {item.prompt ? (
           <Text style={[local.prompt, rtlStyle(item.prompt)]}>{item.prompt}</Text>
@@ -252,7 +297,7 @@ export default function ExerciseRunner({
 
         {isChoice ? (
           <View style={local.options}>
-            {item.options.map((option) => {
+            {options.map((option) => {
               const wrong = wrongOptions.includes(option);
               const isAnswer = !answering && option === item.answer;
               return (
@@ -324,7 +369,10 @@ export default function ExerciseRunner({
             autoCorrect={false}
             editable={answering && !checking}
             multiline={item.type === 'translate' || item.type === 'error_correction'}
-            onChangeText={setResponse}
+            onChangeText={(text) => {
+              setResponse(text);
+              if (languageNote) setLanguageNote('');
+            }}
             onSubmitEditing={() => void check(response)}
             placeholder="Type your answer"
             placeholderTextColor={colors.faint}
@@ -332,21 +380,30 @@ export default function ExerciseRunner({
             blurOnSubmit
             style={[local.input, rtlStyle(response)]}
             value={response}
+            // Web only: tells the browser and on-screen keyboard which language
+            // to expect. Native apps cannot switch the keyboard from Expo Go.
+            {...(Platform.OS === 'web' && keyboardLocale ? { lang: keyboardLocale } : {})}
           />
         )}
       </View>
 
-      {hintShown && item.hint && phase !== 'final' ? (
+      {languageNote ? (
+        <View style={[local.feedback, { backgroundColor: colors.accentSoft }]} accessibilityLiveRegion="polite">
+          <Text style={local.feedbackTitle}>{languageNote}</Text>
+        </View>
+      ) : null}
+
+      {hintShown && hint && phase !== 'final' ? (
         <View style={local.hint}>
           <Lightbulb color={colors.warning} size={17} />
-          <Text style={[local.hintText, rtlStyle(item.hint)]}>{item.hint}</Text>
+          <Text style={[local.hintText, rtlStyle(hint)]}>{hint}</Text>
         </View>
       ) : null}
 
       {feedback && phase === 'retry' ? (
         <View style={[local.feedback, { backgroundColor: colors.accentSoft }]} accessibilityLiveRegion="polite">
           <Text style={local.feedbackTitle}>Not quite — have another go</Text>
-          <FeedbackLines feedback={feedback} showBetter={false} />
+          <RetryPointer answers={answers} feedback={feedback} native={native} />
         </View>
       ) : null}
 
@@ -372,15 +429,15 @@ export default function ExerciseRunner({
               {feedback.betterVersion && accepted ? feedback.betterVersion : item.answer}
             </Text>
           ) : null}
-          <FeedbackLines feedback={feedback} showBetter={!accepted} />
+          <FeedbackLines feedback={feedback} native={native} showBetter={!accepted} />
           {!accepted && response.trim() && !isChoice && !isOrder ? (
             <Text style={local.muted}>Your answer: {response.trim()}</Text>
           ) : null}
-          {item.explanation ? (
-            <Text style={[local.explanation, rtlStyle(item.explanation)]}>{item.explanation}</Text>
+          {explanation ? (
+            <Text style={[local.explanation, rtlStyle(explanation)]}>{explanation}</Text>
           ) : null}
-          {item.translation ? (
-            <Text style={[local.muted, rtlStyle(item.translation)]}>{item.translation}</Text>
+          {translation ? (
+            <Text style={[local.muted, rtlStyle(translation)]}>{translation}</Text>
           ) : null}
         </View>
       ) : null}
@@ -409,7 +466,7 @@ export default function ExerciseRunner({
                 onPress={() => (isOrder ? retry() : void check(response))}
               />
             ) : null}
-            {item.hint && !hintShown ? (
+            {hint && !hintShown ? (
               <Button
                 compact
                 icon={Lightbulb}
@@ -439,17 +496,56 @@ export default function ExerciseRunner({
   );
 }
 
+const NUDGES: Record<Feedback['errorType'], string> = {
+  none: 'Read the question again and compare carefully.',
+  spelling: 'Check the spelling letter by letter.',
+  accent: 'Check the accent marks.',
+  grammar: 'The words are close: look again at the grammar (endings, articles, agreement).',
+  vocabulary: 'One of the words does not fit here: check the meaning.',
+  word_order: 'The words are right; check their order.',
+  meaning: 'The meaning changed: compare it with the prompt.',
+  other: 'Not quite: read the instruction and try once more.',
+};
+
+/**
+ * What a learner sees after a first mistake: where to look, never the fix.
+ * The full correction waits until the answer is revealed, so the second try
+ * is still a real recall rather than copying.
+ */
+function RetryPointer({
+  feedback,
+  answers,
+  native,
+}: {
+  feedback: Feedback;
+  answers: string[];
+  native: (text: string) => string;
+}) {
+  const safe = (text: string | undefined) =>
+    text && !revealsAnswer(text, answers) ? native(text) : '';
+  const good = safe(feedback.whatWasGood);
+  const pointer = safe(feedback.nudge) || NUDGES[feedback.errorType] || NUDGES.other;
+  return (
+    <>
+      {good ? <Text style={[local.feedbackText, rtlStyle(good)]}>✓ {good}</Text> : null}
+      <Text style={[local.feedbackText, rtlStyle(pointer)]}>{pointer}</Text>
+    </>
+  );
+}
+
 function FeedbackLines({
   feedback,
   showBetter,
+  native,
 }: {
   feedback: Feedback;
   showBetter: boolean;
+  native: (text: string) => string;
 }) {
   const lines = [
-    feedback.whatWasGood && `✓ ${feedback.whatWasGood}`,
-    feedback.whatToFix,
-    feedback.why,
+    native(feedback.whatWasGood) && `✓ ${feedback.whatWasGood}`,
+    native(feedback.whatToFix),
+    native(feedback.why),
     showBetter && feedback.betterVersion ? `→ ${feedback.betterVersion}` : '',
   ].filter(Boolean) as string[];
 

@@ -12,6 +12,13 @@ import {
 } from '../src/tutor/assessment.ts';
 import { curriculumFor, goalsForLevel } from '../src/tutor/curriculum.ts';
 import {
+  answeredInWrongScript,
+  localeForLanguage,
+  looksLikeLanguage,
+  revealsAnswer,
+  seededShuffle,
+} from '../src/tutor/language.ts';
+import {
   editDistance,
   evaluateLocally,
   evaluateOffline,
@@ -675,4 +682,82 @@ test('hydration survives corrupt or foreign data', () => {
   assert.equal(state.progress.ok.chat.length, 0, 'missing fields are defaulted');
   assert.equal(state.history.length, 1);
   assert.equal(state.history[0].status, 'completed', 'old entries default to completed');
+});
+
+// --------------------------------------------- language guards (feedback round 1)
+
+
+test('guidance written in the target language is rejected, Hebrew with quoted Greek is kept', () => {
+  assert.equal(looksLikeLanguage('Το σωστό άρθρο είναι «έναν».', 'Hebrew', 'Greek'), false);
+  assert.equal(looksLikeLanguage('אחרי θα ήθελα באה יחסת מושא: έναν καφέ.', 'Hebrew', 'Greek'), true);
+  // The app's own English UI messages are not target-language prose.
+  assert.equal(looksLikeLanguage('Check the accent marks.', 'Hebrew', 'Greek'), true);
+  // Same alphabet: no way to tell, so nothing is rejected.
+  assert.equal(looksLikeLanguage('La respuesta correcta', 'English', 'Spanish'), true);
+});
+
+test('an answer typed in the wrong alphabet is detected', () => {
+  assert.equal(answeredInWrongScript('אני רוצה קפה', 'Θέλω έναν καφέ.'), true);
+  assert.equal(answeredInWrongScript('θελω εναν καφε', 'Θέλω έναν καφέ.'), false);
+  assert.equal(answeredInWrongScript('שלום', 'שלום'), false);
+  assert.equal(answeredInWrongScript('123', 'Θέλω'), false);
+});
+
+test('hints that contain answer words count as revealing, rule-based hints do not', () => {
+  assert.equal(revealsAnswer('התחל ב-Θα ήθελα', ['Θα ήθελα μια τυρόπιτα, παρακαλώ.']), true);
+  assert.equal(revealsAnswer('מה הצורה של "τυρόπιτες" ביחיד?', ['Θα ήθελα μια τυρόπιτα']), true, 'inflected form');
+  assert.equal(revealsAnswer('גוף שלישי יחיד', ['θέλει']), false);
+  assert.equal(revealsAnswer('איזו יחסה באה אחרי הפועל?', ['Θα ήθελα έναν καφέ.']), false);
+  assert.equal(revealsAnswer('', ['θέλει']), false);
+});
+
+test('seeded shuffle is stable per item and does not favour the first position', () => {
+  const options = ['right', 'wrong-a', 'wrong-b'];
+  assert.deepEqual(seededShuffle(options, 'q1'), seededShuffle(options, 'q1'));
+  assert.deepEqual([...seededShuffle(options, 'q1')].sort(), [...options].sort());
+
+  let first = 0;
+  const runs = 300;
+  for (let i = 0; i < runs; i += 1) {
+    if (seededShuffle(options, `practice-${i}|prompt`)[0] === 'right') first += 1;
+  }
+  assert.ok(first / runs > 0.2 && first / runs < 0.47, `answer first in ${first}/${runs}`);
+});
+
+test('keyboard locale hints come from the language name', () => {
+  assert.equal(localeForLanguage('Greek'), 'el');
+  assert.equal(localeForLanguage('Hebrew'), 'he');
+  assert.equal(localeForLanguage('Levantine Arabic'), 'ar');
+  assert.equal(localeForLanguage('Klingon'), undefined);
+});
+
+test('validator drops revealing hints', () => {
+  const result = validateExercise(
+    exercise({ type: 'translate', hint: 'התחל ב-Θα ήθελα', answer: 'Θα ήθελα μια τυρόπιτα.' }),
+    'x',
+  );
+  assert.ok(typeof result === 'object' && result.hint === '');
+});
+
+test('validator removes target-language guidance and rejects a Greek grammar explanation', () => {
+  const languages = { motherTongue: 'Hebrew', learningLanguage: 'Greek' };
+  const greekExplanation = rawLesson({
+    practice: [
+      exercise({ type: 'translate', explanation: 'Το σωστό άρθρο είναι «έναν».' }),
+      exercise({ type: 'cloze', prompt: 'Θα ___ έναν καφέ.', answer: 'ήθελα', explanation: 'צורה מנומסת' }),
+      exercise({ type: 'word_order', options: ['Θα', 'ήθελα', 'νερό'], answer: 'Θα ήθελα νερό' }),
+    ],
+  });
+  const kept = validateLessonContent(greekExplanation, [], languages);
+  assert.ok(kept.content);
+  assert.equal(kept.content.practice[0].explanation, '', 'Greek explanation removed');
+  assert.equal(kept.content.practice[1].explanation, 'צורה מנומסת', 'Hebrew kept');
+  assert.ok(kept.issues.some((issue) => issue.includes('not in Hebrew')));
+
+  const badFocus = rawLesson({
+    focus: { grammarId: 'g', title: 'θα ήθελα', explanation: 'Χρησιμοποιούμε το θα ήθελα για ευγενικά αιτήματα.', examples: [] },
+  });
+  assert.equal(validateLessonContent(badFocus, [], languages).content, null);
+  // Without language information the old behaviour is unchanged.
+  assert.ok(validateLessonContent(badFocus, []).content);
 });

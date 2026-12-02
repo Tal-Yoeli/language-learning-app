@@ -9,6 +9,7 @@ import X from 'lucide-react-native/icons/x';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -18,6 +19,7 @@ import {
 
 import { normalizeAnswer } from '../../lib/learning';
 import { getTaskFeedback, nextTutorTurn } from '../api';
+import { localeForLanguage } from '../language';
 import {
   collectErrors,
   recommendNext,
@@ -276,6 +278,8 @@ export function FocusView({
 
 const MAX_LEARNER_TURNS = 8;
 const MIN_TURNS_TO_FINISH = 2;
+/** The tutor may not close the role-play before this many learner turns. */
+const MIN_TURNS_BEFORE_CLOSE = 3;
 
 export function TaskView({
   lesson,
@@ -302,9 +306,13 @@ export function TaskView({
   );
   const [busy, setBusy] = useState<'' | 'turn' | 'feedback'>('');
   const [error, setError] = useState('');
-  const [ended, setEnded] = useState(false);
   const [shownTranslations, setShownTranslations] = useState<number[]>([]);
   const learnerTurns = chat.filter((turn) => turn.role === 'learner').length;
+  // Derived from the saved chat, so a closed conversation stays closed after
+  // leaving and resuming the lesson.
+  const ended =
+    learnerTurns >= MAX_LEARNER_TURNS ||
+    chat.some((turn) => turn.role === 'tutor' && turn.closing);
 
   // The role-play opens with the tutor's first line, once.
   useEffect(() => {
@@ -320,10 +328,11 @@ export function TaskView({
     setError('');
     try {
       const { turn, done } = await nextTutorTurn(lesson, current);
-      onChat([...current, turn]);
-      if (done || current.filter((t) => t.role === 'learner').length >= MAX_LEARNER_TURNS) {
-        setEnded(true);
-      }
+      const turnsSoFar = current.filter((t) => t.role === 'learner').length;
+      // A model that wraps up after one exchange is overruled: too short a
+      // conversation practises almost nothing.
+      const closing = done && turnsSoFar >= MIN_TURNS_BEFORE_CLOSE;
+      onChat([...current, { ...turn, closing }]);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'The tutor could not reply.');
     } finally {
@@ -484,6 +493,10 @@ export function TaskView({
               rtlStyle(draft),
             ]}
             value={draft}
+            // Web only: keyboard/spell-check language hint (see ExerciseRunner).
+            {...(Platform.OS === 'web' && localeForLanguage(lesson.languageName)
+              ? { lang: localeForLanguage(lesson.languageName) }
+              : {})}
           />
           {task.kind === 'roleplay' ? (
             <Button
