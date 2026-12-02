@@ -9,7 +9,7 @@ in the Phase 0 conversation on 2026-11-30; its requirements are summarised in
 | --- | --- | --- |
 | 0 — Project analysis | **Done** (2026-11-30) | — |
 | 1 — Lesson engine MVP | **Implemented and deployed** (2026-11-30); awaiting your test | ☑ (started 2026-11-30) |
-| 2 — Learner model & adaptivity | Not started | ☐ |
+| 2 — Learner model & adaptivity | **Implemented** (2026-12-02); migration + redeploy pending | ☑ (started 2026-12-02) |
 | 3 — Progress tab & navigation | Not started | ☐ |
 | 4 — Audio & AI tutor | Not started | ☐ |
 | 5 — Curriculum & personalisation | Not started | ☐ |
@@ -516,12 +516,106 @@ Reported after the first real lesson, and what changed:
 Tests: 119/119 (7 new). Typecheck and Edge Function typecheck pass. Checked in the
 web build with a saved lesson containing the original problems.
 
+### Feedback round 2 (2026-12-02)
+
+| Report | Cause | Fix |
+| --- | --- | --- |
+| Right answer still first | The shuffle is uniform (measured: ~33/38/30% per position over 240 realistic items); the device most likely ran a build from before it. | A build stamp ("Lessons 2026-12-02 · phase 2") at the bottom of the Lesson overview shows which version is running. Generator now writes 4 options. |
+| Clue after a mistake still too easy | Hints quoting the start of the answer ("starts with ν") passed the check; with 3 options a wrong pick left a 50/50. | `revealsAnswer` also catches quoted answer fragments; multiple choice offers a second try only if 3+ options remain; prompts forbid letters, length, sound or translation of the missing word. |
+| Phone keyboard not in the answer's language | Not possible for an app in Expo Go or a browser. | Decision (user): **in-app Greek keyboard** (`src/tutor/keyboard.ts`, `ui/TargetTextInput.tsx`): Greek layout with accent and diaeresis dead keys, shown for Greek answers and the role-play; the system keyboard stays closed (`inputMode="none"`, `showSoftInputOnFocus`). Default on for phones/touch, off with a mouse; "Use my phone keyboard" switches back and is remembered. |
+
 ---
 
-## 9. Change history
+## 9. Phase 2 report (2026-12-02)
+
+### What was built
+
+- **Evidence per lesson** (`assessment.ts` `collectEvidence`): every answered
+  item becomes a record — skill, grammar topic, word, knowledge kind
+  (recognition / recall / use in context / active use), score 1 / 0.5 / 0.
+  Target words used unprompted in the role-play or writing task count as
+  active use. Stored in the lesson history; entries from before Phase 2 add
+  no evidence (nothing is back-filled).
+- **Learner model** (`learnerModel.ts`, pure): recency-weighted success per
+  skill (reading, listening, speaking, writing, grammar, vocabulary, fluency),
+  per grammar topic (labels from the curriculum, not hard-coded), per word and
+  knowledge kind, plus recent distinct mistakes and lessons per level. Fewer
+  than 4 answers = **not assessed** (no invented scores). Trend once there
+  are 8+ answers.
+- **Difficulty controller** (`controlFor`): the brief's thresholds (>90 raise,
+  75–90 keep, 60–75 reinforce, <60 ease) per area, only with 8+ answers across
+  2+ lessons. Drives the lesson **support level** (more / standard / stretch),
+  which changes text length, exercise mix and count. Level-up is only ever a
+  suggestion (3+ lessons at the level and consistently strong).
+- **Adaptive planner**: revisits a weak grammar topic through a goal that uses
+  it (never two reviews in a row, so new material keeps coming); words missed
+  in recent lessons are reinforced even if their flashcard looks fine; recent
+  target-language mistakes are sent to the generator to recycle with new
+  sentences. The planner explains itself ("Revisiting …: about 39% right on
+  your own so far").
+- **Learner profile** on the Lesson overview: per-skill status ("Not assessed
+  yet" where true), grammar to work on, level-up suggestion with a button.
+  The full Progress tab is Phase 3.
+- **Sync of lesson data** (`tutorSync.ts`, migration
+  `20261202000000_user_state_tutor.sql`): additive `user_state.tutor` +
+  `tutor_updated_at` columns. Merged lesson by lesson (`mergeTutorStates`):
+  history and lessons union, completed beats abandoned, completion is sticky,
+  newest level choice wins. Finished lessons upload without their content.
+  Without the migration, sync quietly disables itself and everything works
+  locally as before.
+
+### Files
+
+- New: `src/tutor/learnerModel.ts`, `tutorSync.ts`, `keyboard.ts`, `version.ts`,
+  `ui/LearnerProfile.tsx`, `ui/TargetTextInput.tsx`,
+  `supabase/migrations/20261202000000_user_state_tutor.sql`, `tests/learner.test.mts`.
+- Modified: `types.ts`, `assessment.ts`, `planner.ts`, `state.ts`,
+  `tutorStore.ts`, `language.ts`, `api.ts`, `ui/TutorLessonScreen.tsx`,
+  `ui/ExerciseRunner.tsx`, `ui/Stages.tsx`, `src/AppV5.tsx` (one line:
+  `useTutorSync`), `src/lib/supabase.ts` (column types),
+  `supabase/functions/generate-lesson` (adaptive brief), `package.json`.
+- Flashcard engine untouched. No new dependencies.
+
+### Tests
+
+- `npm run test:learning`: **142/142** (17 new learner-model tests: mastery and
+  "not assessed", recency, controller needing several lessons, thresholds,
+  model per skill/topic/word, legacy entries, recent errors, support and
+  level-up, adaptive goal choice and no back-to-back reviews, plan brief,
+  evidence kinds, sync merge in both orders, sticky completion, level merge,
+  upload stripping).
+- `tsc --noEmit` and the Edge Function typecheck pass.
+- Browser (web build) with an injected two-lesson history: overview suggested
+  the café goal to revisit θέλω (39%), profile showed only assessed skills,
+  started lesson carried focus/recycled mistake/reinforced word; Greek
+  keyboard typed "γεια σου", field had `inputmode=none`, `lang=el`.
+
+### Needs the user
+
+- Apply the migration (sync stays off until then) and redeploy
+  `generate-lesson` and `evaluate-answer` (4 options, stricter hints,
+  adaptive brief). Steps in `DEPLOYMENT.md` §1.4 (migration via the SQL
+  Editor, not `db push`: earlier migrations were applied by hand).
+- Not verified: real AI lesson with the adaptive brief, the in-app keyboard on
+  a physical phone (iOS Safari and Expo Go), sync between two real devices.
+
+### Known limitations
+
+- The model is a weighted average, not Bayesian Knowledge Tracing (deferred, as
+  the brief suggests). Listening and speaking stay "not assessed" until
+  Phase 4 audio exercises.
+- Flashcard reviews feed word knowledge only through the card's strength, not
+  as separate recognition/recall evidence (the card stores one counter).
+- Only a Greek in-app layout exists; other languages use the system keyboard.
+
+---
+
+## 10. Change history
 
 | Date | Phase | Change |
 | --- | --- | --- |
 | 2026-11-30 | 0 | Project analysed; this plan created. No code changed. Test baseline 74/74. Restore point: tag `phase-0-baseline`. |
 | 2026-11-30 | 1 | Guided lesson engine (6 stages), 3 Edge Functions, local lesson store, 38 new tests (112/112). Functions deployed to Supabase the same day. |
 | 2026-12-02 | 1 | Feedback round 1: mother-tongue guidance, wrong-language answers, non-revealing hints and retry pointers, shuffled options, role-play timeouts and minimum length, web keyboard language hint. |
+| 2026-12-02 | 1 | Feedback round 2: in-app Greek keyboard, quoted-fragment hint check, no 50/50 retries, 4 options, build stamp. Tag `phase-1-final`. |
+| 2026-12-02 | 2 | Learner model, difficulty controller, adaptive planner, learner profile, lesson-data sync (additive migration), 142/142 tests. |

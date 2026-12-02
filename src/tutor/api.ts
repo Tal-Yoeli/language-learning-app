@@ -51,6 +51,11 @@ export async function generateLessonContent(lesson: Lesson) {
       })),
       knownTerms: lesson.knownTerms ?? [],
       exerciseCount: lesson.exerciseCount ?? 8,
+      // Adaptive brief from the learner model (Phase 2). Older deployments
+      // of the function ignore these fields.
+      support: lesson.support ?? 'standard',
+      focusGrammarId: lesson.focusGrammarId ?? '',
+      recycleErrors: lesson.recycleErrors ?? [],
     },
     'Lesson generation',
     125_000,

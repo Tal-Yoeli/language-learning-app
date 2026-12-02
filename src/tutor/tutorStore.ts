@@ -80,6 +80,11 @@ export function getGenerationStatus(lessonId: string) {
   return generation[lessonId] ?? null;
 }
 
+/** Notified on every change (used by tutor sync to schedule uploads). */
+export function subscribeTutorState(listener: () => void) {
+  return subscribe(listener);
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {

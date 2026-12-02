@@ -9,7 +9,6 @@ import X from 'lucide-react-native/icons/x';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -19,7 +18,6 @@ import {
 
 import { normalizeAnswer } from '../../lib/learning';
 import { getTaskFeedback, nextTutorTurn } from '../api';
-import { localeForLanguage } from '../language';
 import {
   collectErrors,
   recommendNext,
@@ -48,6 +46,7 @@ import {
   styles as kit,
   Title,
 } from './kit';
+import TargetTextInput from './TargetTextInput';
 
 // ------------------------------------------------------------------ reading
 
@@ -475,10 +474,10 @@ export function TaskView({
 
       {!ended && (task.kind === 'writing' || learnerTurns < MAX_LEARNER_TURNS) ? (
         <View style={local.composer}>
-          <TextInput
+          <TargetTextInput
             accessibilityLabel={task.kind === 'roleplay' ? 'Your reply' : 'Your text'}
-            autoCorrect={false}
             editable={!busy && online}
+            languageName={lesson.languageName}
             multiline
             onChangeText={setDraft}
             placeholder={
@@ -486,17 +485,12 @@ export function TaskView({
                 ? `Reply in ${lesson.languageName}`
                 : `Write in ${lesson.languageName}`
             }
-            placeholderTextColor={colors.faint}
             style={[
               local.composerInput,
               task.kind === 'writing' && { minHeight: 140 },
               rtlStyle(draft),
             ]}
             value={draft}
-            // Web only: keyboard/spell-check language hint (see ExerciseRunner).
-            {...(Platform.OS === 'web' && localeForLanguage(lesson.languageName)
-              ? { lang: localeForLanguage(lesson.languageName) }
-              : {})}
           />
           {task.kind === 'roleplay' ? (
             <Button

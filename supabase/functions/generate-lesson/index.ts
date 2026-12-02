@@ -103,18 +103,18 @@ function system(learning: string, mother: string, level: string, count: number) 
     '',
     'input: comprehensible reading. For a roleplay goal write a dialogue of 6-10 short lines between two named speakers in the goal situation; for a writing goal write a short story or text of 5-8 sentences (one sentence per line, speaker empty). At least 90% of words must be target words, known words or extremely common words for the level. Give each line a natural translation.',
     'input.glossary: one entry for EVERY distinct content word and short expression in the text, with form EXACTLY as it appears in the text (same accents and case), its dictionary lemma, translation, and a short grammar note when useful (e.g. case or tense) or empty.',
-    'input.questions: 2-3 comprehension multiple-choice questions about the text, written in the learning language at the learner\'s level, each with 3 options and the answer copied exactly from the options.',
+    'input.questions: 2-3 comprehension multiple-choice questions about the text, written in the learning language at the learner\'s level, each with 4 options and the answer copied exactly from the options.',
     '',
     'focus: ONE grammar point from the plan, illustrated by the text. Practical explanation of at most 120 words, with 3-4 short examples (with translations). grammarId is the id from the plan.',
     '',
     `practice: exactly ${count} exercises, ordered from easy (recognition) to hard (free production), using at least 4 different types and the target words. Field use per type:`,
-    '- multiple_choice: prompt = question or sentence; options = 3 choices; answer = exact copy of the correct option.',
+    '- multiple_choice: prompt = question or sentence; options = 4 choices; answer = exact copy of the correct option.',
     '- cloze: prompt = target-language sentence with exactly one blank written as ___; answer = the missing word(s); alternatives = other fully correct fillers.',
     '- conjugation: like cloze, but the blank is a verb form; put the infinitive/lemma in brackets after the blank, e.g. "Χθες ___ (πηγαίνω) στη θάλασσα."',
     '- word_order: answer = a correct sentence of 4-8 words; options = exactly the same words, shuffled.',
     `- translate: prompt = a sentence in ${mother}; answer = its natural ${learning} translation; alternatives = other correct translations.`,
     '- error_correction: prompt = a target-language sentence with exactly one typical learner error related to the grammar point; answer = the corrected sentence.',
-    'Hints: a hint points to the rule or the kind of word needed (e.g. which case follows the verb, which person the ending must show, what the speaker wants to say). A hint must NEVER contain the answer, any word of the answer in any form, or its first letters. If no such hint is possible, leave it empty.',
+    'Hints: a hint points to the rule or the kind of word needed (e.g. which case follows the verb, which person the ending must show, what the speaker wants to say). A hint must NEVER contain the answer, any word of the answer in any form, its first letter(s), its length, its sound, or a translation of the missing word. If no such hint is possible, leave it empty.',
     'Multiple choice: put the correct option in a random position, not always first; distractors must be plausible for a learner at this level.',
     `For every exercise: instruction (short, in ${mother}); hint as described above; explanation of why the answer is right; translation = ${mother} meaning of the complete correct sentence; grammarId from the plan or empty; targetWord = the target word practised or empty. Unused fields are empty strings or empty arrays.`,
     '',
@@ -122,6 +122,30 @@ function system(learning: string, mother: string, level: string, count: number) 
     '',
     'newWords: 2-4 useful words or expressions that appear in the text but are not target or known words, with an example sentence and its translation.',
   ].join('\n');
+}
+
+function adaptiveRules(support: string, focusLabel: string, hasMistakes: boolean) {
+  const rules: string[] = ['Adaptation for this learner (decided by the app from their results):'];
+  if (support === 'more') {
+    rules.push(
+      '- Give MORE SUPPORT: a shorter text (5-7 lines) with simpler sentences; mostly guided exercises (multiple choice, cloze, word order); at most two free-production items; a useful non-revealing hint wherever one is possible.',
+    );
+  } else if (support === 'stretch') {
+    rules.push(
+      '- STRETCH the learner: a slightly longer text (8-10 lines); at most two recognition items; more free production (translate, error_correction); hints only where really needed.',
+    );
+  }
+  if (focusLabel) {
+    rules.push(
+      `- This lesson revisits "${focusLabel}", which the learner finds hard: make it the language focus (use its grammarId) and practise it in at least half of the exercises.`,
+    );
+  }
+  if (hasMistakes) {
+    rules.push(
+      '- recentMistakes lists errors the learner made recently (learnerWrote -> correct). Include 1-2 exercises (error_correction or cloze) that give a fresh chance at the same points with DIFFERENT sentences; do not copy the sentences.',
+    );
+  }
+  return rules.length > 1 ? rules.join('\n') : '';
 }
 
 serveAiFunction(async (body, ai, request) => {
@@ -158,10 +182,26 @@ serveAiFunction(async (body, ai, request) => {
 
   if (!grammar.length) throw new BadRequest('goal.grammar is required.');
 
+  // Adaptive brief decided by the app's learner model, never by the model.
+  const support = ['more', 'stretch'].includes(clean(body.support, 10))
+    ? clean(body.support, 10)
+    : 'standard';
+  const focus = grammar.find((point) => point.id === clean(body.focusGrammarId, 60));
+  const recycleErrors = (Array.isArray(body.recycleErrors) ? body.recycleErrors : [])
+    .map((item) => {
+      const error = (item ?? {}) as Record<string, unknown>;
+      return { learnerWrote: clean(error.wrong, 160), correct: clean(error.correct, 160) };
+    })
+    .filter((error) => error.learnerWrote && error.correct)
+    .slice(0, 4);
+
   const lesson = await ai.structured<Record<string, unknown>>({
     name: 'guided_lesson',
     schema: lessonSchema,
-    system: system(learningLanguage, motherTongue, level, exerciseCount),
+    system: [
+      system(learningLanguage, motherTongue, level, exerciseCount),
+      adaptiveRules(support, focus?.label ?? '', recycleErrors.length > 0),
+    ].filter(Boolean).join('\n\n'),
     user: {
       goal: {
         canDo,
@@ -172,6 +212,8 @@ serveAiFunction(async (body, ai, request) => {
       grammarPoints: grammar,
       targetWords,
       knownWords: cleanList(body.knownTerms, 60, 80),
+      ...(focus ? { focusGrammar: focus } : {}),
+      ...(recycleErrors.length ? { recentMistakes: recycleErrors } : {}),
       interests: cleanList(body.interests, 6, 60),
     },
     // Well above a typical generation, still under the Edge Function limit.

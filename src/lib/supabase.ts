@@ -101,6 +101,9 @@ export type Database = {
           library_updated_at: string | null;
           activity_updated_at: string | null;
           updated_at: string;
+          /** Guided-lesson document (migration 20261202000000). */
+          tutor: unknown | null;
+          tutor_updated_at: string | null;
         };
         Insert: {
           user_id: string;
@@ -109,6 +112,8 @@ export type Database = {
           library_updated_at?: string | null;
           activity_updated_at?: string | null;
           updated_at?: string;
+          tutor?: unknown | null;
+          tutor_updated_at?: string | null;
         };
         Update: {
           library?: unknown | null;
@@ -116,6 +121,8 @@ export type Database = {
           library_updated_at?: string | null;
           activity_updated_at?: string | null;
           updated_at?: string;
+          tutor?: unknown | null;
+          tutor_updated_at?: string | null;
         };
         Relationships: [];
       };

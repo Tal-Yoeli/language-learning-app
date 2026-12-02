@@ -78,6 +78,7 @@ import PracticeCalendar from './ui/PracticeCalendar';
 import SyncChoiceDialog from './ui/SyncChoiceDialog';
 import { columnStyle, useResponsiveLayout } from './ui/useResponsiveLayout';
 import TutorLessonScreen from './tutor/ui/TutorLessonScreen';
+import { useTutorSync } from './tutor/tutorSync';
 import type { NewWord } from './tutor/types';
 import {
   analyzeLearningMaterial,
@@ -799,6 +800,10 @@ export default function AppV5() {
     normalizeActivity: (value) => hydrateActivity(value, getLocalDateKey()),
     onNotice: setNotice,
   });
+
+  // Lesson data (guided lessons and their history) follows the account too;
+  // merged lesson by lesson rather than overwritten, see src/tutor/state.ts.
+  useTutorSync(storageReady);
 
   useEffect(() => {
     if (!activityReady) return;
