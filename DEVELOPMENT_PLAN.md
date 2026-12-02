@@ -500,6 +500,22 @@ knowledge types, a difficulty controller, a planner that uses weak grammar
 topics and forgotten words, and the additive `user_state` migration that syncs
 lesson data.
 
+### Feedback round 1 (2026-12-02)
+
+Reported after the first real lesson, and what changed:
+
+| Report | Cause | Fix |
+| --- | --- | --- |
+| Error-correction feedback partly in Greek ("Το σωστό άρθρο είναι «έναν».") | The generator wrote an exercise explanation in the target language; the prompt rule was not enforced. | Prompts now require mother-tongue text and terminology. `validator.ts` blanks any guidance written mostly in the learning language's alphabet and rejects a lesson whose grammar explanation or task is not in Hebrew. The same guard runs on screen, so lessons saved earlier are fixed too. |
+| Answering in the wrong language | An answer in Hebrew used up a try and an AI call. | Answers typed in the wrong alphabet get "Write your answer in Greek" and no try is spent. |
+| Role-play "not working quite right" (details unknown) | Two weak points found: 30 s server timeout for a tutor turn (reasoning models can exceed it), and the model could end the role-play after one exchange. | Timeouts 55 s per turn / 75 s for feedback (client 60 / 80 s). The tutor cannot close before 3 learner turns, enforced on both sides; the closed state is saved with the chat. **Needs confirmation from the user.** |
+| Correct multiple-choice option always first | Generators list it first. | Options are shown in a shuffle seeded by the item (stable on resume, uniform across items; also fixes saved lessons). Prompt asks for random placement. |
+| Hint after the first mistake made the question too easy | Hints like "start with Θα ήθελα", and AI feedback that named the correction before the retry. | Hints containing any answer word (any inflection) are dropped. After a first mistake only a pointer is shown (a new AI `nudge` field saying where to look, checked to not contain the answer, or a generic pointer by error type); the full correction waits for the reveal. |
+| Keyboard should switch to the answer's language | Not possible for an app inside Expo Go: iOS and Android don't let it choose the keyboard. | The web build sets `lang` on answer fields (Greek or Hebrew per exercise), which some browser keyboards honour. A native solution needs a development build with a small native module (iOS `textInputMode`, Android `imeHintLocales`) and leaving Expo Go — a separate decision. |
+
+Tests: 119/119 (7 new). Typecheck and Edge Function typecheck pass. Checked in the
+web build with a saved lesson containing the original problems.
+
 ---
 
 ## 9. Change history
@@ -508,3 +524,4 @@ lesson data.
 | --- | --- | --- |
 | 2026-11-30 | 0 | Project analysed; this plan created. No code changed. Test baseline 74/74. Restore point: tag `phase-0-baseline`. |
 | 2026-11-30 | 1 | Guided lesson engine (6 stages), 3 Edge Functions, local lesson store, 38 new tests (112/112). Functions deployed to Supabase the same day. |
+| 2026-12-02 | 1 | Feedback round 1: mother-tongue guidance, wrong-language answers, non-revealing hints and retry pointers, shuffled options, role-play timeouts and minimum length, web keyboard language hint. |

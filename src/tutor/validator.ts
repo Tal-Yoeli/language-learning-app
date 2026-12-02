@@ -1,4 +1,5 @@
 import { normalizeAnswer } from '../lib/learning.ts';
+import { looksLikeLanguage, revealsAnswer } from './language.ts';
 import {
   EXERCISE_TYPES,
   type DialogueLine,
@@ -120,6 +121,11 @@ export function validateExercise(
 
   if (!exercise.answer) return 'missing answer';
 
+  // A hint that contains the answer turns recall into copying: drop it.
+  if (exercise.hint && revealsAnswer(exercise.hint, [exercise.answer, ...exercise.alternatives])) {
+    exercise.hint = '';
+  }
+
   switch (type) {
     case 'multiple_choice': {
       if (!exercise.prompt) return 'missing prompt';
@@ -190,7 +196,92 @@ export function targetCoverage(text: string, targets: TargetWord[]) {
   return found.length / targets.length;
 }
 
+export type LessonLanguages = { motherTongue: string; learningLanguage: string };
+
 export function validateLessonContent(
+  raw: unknown,
+  targets: TargetWord[],
+  languages?: LessonLanguages,
+): ValidationResult {
+  const result = buildLessonContent(raw, targets);
+  if (!languages || !result.content) return result;
+  return enforceMotherTongue(result, languages);
+}
+
+/**
+ * Everything the learner reads as guidance must be in their mother tongue.
+ * Models sometimes slip into the target language (a Greek explanation for a
+ * Hebrew speaker); such fields are blanked rather than shown. If the grammar
+ * explanation or the task instructions are lost this way, the lesson is
+ * rejected so it gets regenerated.
+ */
+function enforceMotherTongue(
+  result: ValidationResult,
+  { motherTongue, learningLanguage }: LessonLanguages,
+): ValidationResult {
+  const issues = [...result.issues];
+  let blanked = 0;
+  const native = (text: string) => {
+    if (!text || looksLikeLanguage(text, motherTongue, learningLanguage)) return text;
+    blanked += 1;
+    return '';
+  };
+  const content = result.content!;
+  const exercise = (item: Exercise): Exercise => ({
+    ...item,
+    instruction: native(item.instruction),
+    hint: native(item.hint),
+    explanation: native(item.explanation),
+    translation: native(item.translation),
+  });
+
+  const localized: LessonContent = {
+    ...content,
+    input: {
+      ...content.input,
+      lines: content.input.lines.map((line) => ({ ...line, translation: native(line.translation) })),
+      glossary: content.input.glossary
+        .map((entry) => ({ ...entry, translation: native(entry.translation), note: native(entry.note) }))
+        .filter((entry) => entry.translation),
+      // Comprehension questions are in the target language on purpose; only
+      // their explanations are guidance.
+      questions: content.input.questions.map((question) => ({
+        ...question,
+        explanation: native(question.explanation),
+        hint: native(question.hint),
+      })),
+    },
+    focus: {
+      ...content.focus,
+      explanation: native(content.focus.explanation),
+      examples: content.focus.examples.map((example) => ({
+        ...example,
+        translation: native(example.translation),
+      })),
+    },
+    practice: content.practice.map(exercise),
+    task: {
+      ...content.task,
+      instructions: native(content.task.instructions),
+      openerTranslation: native(content.task.openerTranslation),
+      successCriteria: content.task.successCriteria.map(native).filter(Boolean),
+    },
+    newWords: content.newWords.filter((word) => native(word.translation)),
+  };
+
+  if (blanked) issues.push(`${blanked} field(s) were not in ${motherTongue} and were removed`);
+  const fatal = !localized.focus.explanation || !localized.task.instructions;
+  if (!localized.focus.explanation) issues.push(`grammar explanation was not in ${motherTongue}`);
+  if (!localized.task.instructions) issues.push(`task instructions were not in ${motherTongue}`);
+
+  return {
+    objective: native(result.objective),
+    issues,
+    content: fatal ? null : localized,
+  };
+}
+
+function buildLessonContent(
   raw: unknown,
   targets: TargetWord[],
 ): ValidationResult {

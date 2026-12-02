@@ -25,6 +25,8 @@ import {
 const MAX_TURNS = 24;
 /** Learner turns after which the role-play should wind down. */
 const TARGET_LEARNER_TURNS = 6;
+/** A role-play that ends after one exchange practises almost nothing. */
+const MIN_LEARNER_TURNS = 3;
 
 const turnSchema = objectSchema({
   reply: STRING,
@@ -108,11 +110,12 @@ serveAiFunction(async (body, ai, request) => {
         `Reply in ${learningLanguage} with 1-2 short sentences at the learner's level, keep the conversation moving, and ask a question that invites the learner to use the lesson grammar and words.`,
         `replyTranslation: your reply translated into ${motherTongue}.`,
         `correction: do NOT correct every mistake. Only when the learner's last message has an error that blocks understanding, or an error in the lesson's grammar point, give ONE short correction in ${motherTongue} quoting the corrected ${learningLanguage} phrase. Otherwise empty string.`,
-        `done: true when the situation has reached a natural end or the learner has had ${TARGET_LEARNER_TURNS} turns; then make your reply a natural closing line.`,
+        `done: false until the learner has had at least ${MIN_LEARNER_TURNS} turns. After that, true when the situation has reached a natural end or the learner has had ${TARGET_LEARNER_TURNS} turns; then make your reply a natural closing line. While not done, always end with a question or prompt so the learner knows what to say next.`,
         `The learner has had ${learnerTurns} turn(s) so far.`,
       ].join('\n'),
       user: context,
-      timeoutMs: 30_000,
+      // Reasoning models occasionally need well over 30 s for a short turn.
+      timeoutMs: 55_000,
     });
     return jsonResponse(result, 200, request);
   }
@@ -130,7 +133,7 @@ serveAiFunction(async (body, ai, request) => {
       'criteriaMet: one boolean per success criterion, in the same order.',
     ].join('\n'),
     user: context,
-    timeoutMs: 45_000,
+    timeoutMs: 75_000,
   });
   return jsonResponse(result, 200, request);
 });

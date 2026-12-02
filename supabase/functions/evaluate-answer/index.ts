@@ -45,6 +45,7 @@ const schema = objectSchema({
   betterVersion: STRING,
   errorType: oneOf(ERROR_TYPES),
   grammarTopic: STRING,
+  nudge: STRING,
 });
 
 serveAiFunction(async (body, ai, request) => {
@@ -81,6 +82,8 @@ serveAiFunction(async (body, ai, request) => {
       'Policy by exercise: in "translate" the meaning must be preserved (negation, person, number and tense matter); in "error_correction" the specific error must be fixed and nothing new broken; in "cloze" and "conjugation" judge only the filled-in part.',
       `Feedback in ${motherTongue}, one short sentence per field, friendly and adult (no exaggerated praise): whatWasGood (what the learner got right, empty if nothing), whatToFix (empty if correct), why (the rule, briefly; empty if correct), betterVersion (the corrected or more natural ${learningLanguage} sentence; empty if already correct).`,
       'errorType: the main mistake category, or none. grammarTopic: the grammar point concerned (short English label, e.g. "past tense", "gender agreement"), or empty.',
+      `nudge: shown INSTEAD of the other fields when the learner gets a second try. One short sentence in ${motherTongue} that tells them WHERE to look (e.g. "check the ending of the verb", "which case comes after this verb?", "the meaning of the second word changed") WITHOUT giving the corrected form, any corrected word, or the answer. Empty if correct.`,
+      `Write every field except betterVersion in ${motherTongue} only, using ${motherTongue} grammar terminology; never answer in ${learningLanguage}. If the learner answered in the wrong language (e.g. translated instead of correcting), say so in whatToFix.`,
     ].join('\n'),
     user: {
       exerciseType,

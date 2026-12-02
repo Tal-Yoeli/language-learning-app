@@ -34,7 +34,10 @@ async function generate(lesson: Lesson) {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     try {
       const raw = await generateLessonContent(lesson);
-      const result = validateLessonContent(raw, lesson.targetWords);
+      const result = validateLessonContent(raw, lesson.targetWords, {
+        motherTongue: lesson.motherTongue,
+        learningLanguage: lesson.languageName,
+      });
 
       if (result.content) {
         if (result.issues.length && __DEV__) {

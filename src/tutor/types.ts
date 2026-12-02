@@ -242,6 +242,11 @@ export type Feedback = {
   betterVersion: string;
   errorType: ErrorType;
   grammarTopic: string;
+  /**
+   * Shown on a second try instead of the full correction: where to look,
+   * without the corrected words. Optional because older records lack it.
+   */
+  nudge?: string;
   /** Where the verdict came from, for later trust/accuracy analysis. */
   source: 'local' | 'ai' | 'learner_override';
 };
@@ -277,6 +282,8 @@ export type ChatTurn = {
   text: string;
   translation: string;
   correction: string;
+  /** The tutor's closing line; persisted so a resumed role-play stays closed. */
+  closing?: boolean;
 };
 
 export type TaskCorrection = {

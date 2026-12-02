@@ -95,6 +95,7 @@ export async function evaluateAnswerOnline({
     betterVersion: text(data?.betterVersion),
     errorType: ERROR_TYPES.includes(errorType) ? errorType : 'other',
     grammarTopic: text(data?.grammarTopic),
+    nudge: text(data?.nudge),
     source: 'ai',
   };
 }
@@ -121,7 +122,7 @@ export async function nextTutorTurn(lesson: Lesson, chat: ChatTurn[]) {
     'tutor-turn',
     { mode: 'turn', ...taskContext(lesson, chat) },
     'Tutor reply',
-    35_000,
+    60_000,
   );
   const reply = text(data?.reply);
   if (!reply) throw new Error('The tutor did not reply.');
@@ -144,7 +145,7 @@ export async function getTaskFeedback(
     'tutor-turn',
     { mode: 'feedback', ...taskContext(lesson, chat) },
     'Task feedback',
-    50_000,
+    80_000,
   );
   const overall = text(data?.overall);
   const criteria = lesson.content?.task.successCriteria ?? [];
