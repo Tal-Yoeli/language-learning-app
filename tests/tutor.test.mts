@@ -11,9 +11,10 @@ import {
   warmupGrades,
 } from '../src/tutor/assessment.ts';
 import { curriculumFor, goalsForLevel } from '../src/tutor/curriculum.ts';
-import { applyKey, layoutForLanguage } from '../src/tutor/keyboard.ts';
+import { applyKey, layoutForLanguage, mapPhysicalKey, physicalKeyMap, type KeyboardState } from '../src/tutor/keyboard.ts';
 import {
   answeredInWrongScript,
+  arrangeOptions,
   localeForLanguage,
   looksLikeLanguage,
   revealsAnswer,
@@ -47,6 +48,7 @@ import {
   updateProgress,
 } from '../src/tutor/state.ts';
 import {
+  clozeOptions,
   scrambleTokens,
   targetCoverage,
   validateExercise,
@@ -785,7 +787,7 @@ test('multiple choice allows a second try only when it is not a coin toss', () =
 
 
 const typed = (keys: Parameters<typeof applyKey>[1][], text = '') =>
-  keys.reduce(applyKey, {
+  keys.reduce<KeyboardState>((state, key) => applyKey(state, key), {
     text,
     selection: { start: text.length, end: text.length },
     shift: false,
@@ -793,10 +795,48 @@ const typed = (keys: Parameters<typeof applyKey>[1][], text = '') =>
   });
 const ch = (value: string) => ({ kind: 'char' as const, value });
 
-test('a Greek layout exists for Greek only', () => {
-  assert.ok(layoutForLanguage('Greek'));
-  assert.equal(layoutForLanguage('Hebrew'), null);
+test('every supported language has a keyboard, unknown ones do not', () => {
+  for (const name of ['Greek', 'Levantine Arabic', 'Spanish', 'French', 'Italian', 'German', 'Portuguese', 'Turkish', 'Russian', 'English', 'Hebrew']) {
+    assert.ok(layoutForLanguage(name), name);
+  }
+  assert.equal(layoutForLanguage('Arabic')!.id, 'arabic', 'older folder names still match');
   assert.equal(layoutForLanguage('Klingon'), null);
+});
+
+const keyEvent = (code: string, key: string, shiftKey = false) => ({
+  code, key, shiftKey, ctrlKey: false, metaKey: false, altKey: false,
+});
+
+test('computer keys type the learning language by position', () => {
+  const greek = layoutForLanguage('Greek')!;
+  const map = physicalKeyMap(greek);
+  const isGreek = (c: string) => /[Ͱ-Ͽἀ-῿]/u.test(c);
+  // An English or Hebrew computer layout: the A key becomes α, W becomes ς.
+  assert.deepEqual(mapPhysicalKey(greek, map, keyEvent('KeyA', 'a'), isGreek), { kind: 'char', value: 'α', code: 'KeyA' });
+  assert.equal((mapPhysicalKey(greek, map, keyEvent('KeyW', "'"), isGreek) as { value: string }).value, 'ς');
+  // ; is the accent dead key, Shift+; the diaeresis, as on a Greek keyboard.
+  assert.equal(mapPhysicalKey(greek, map, keyEvent('Semicolon', ';'), isGreek)?.kind, 'accent');
+  assert.equal(mapPhysicalKey(greek, map, keyEvent('Semicolon', ':', true), isGreek)?.kind, 'diaeresis');
+  // A computer that already types Greek, shortcuts, and unmapped keys pass through.
+  assert.equal(mapPhysicalKey(greek, map, keyEvent('KeyA', 'α'), isGreek), null);
+  assert.equal(mapPhysicalKey(greek, map, { ...keyEvent('KeyC', 'c'), ctrlKey: true }, isGreek), null);
+  assert.equal(mapPhysicalKey(greek, map, keyEvent('Enter', 'Enter'), isGreek), null);
+
+  const russian = layoutForLanguage('Russian')!;
+  assert.equal((mapPhysicalKey(russian, physicalKeyMap(russian), keyEvent('KeyA', 'a'), () => false) as { value: string }).value, 'ф');
+  const arabic = layoutForLanguage('Levantine Arabic')!;
+  assert.equal((mapPhysicalKey(arabic, physicalKeyMap(arabic), keyEvent('KeyH', 'י'), () => false) as { value: string }).value, 'ا');
+  // Latin languages only remap when the computer types another alphabet.
+  const spanish = layoutForLanguage('Spanish')!;
+  const isLatin = (c: string) => /[A-Za-z]/.test(c);
+  assert.equal(mapPhysicalKey(spanish, physicalKeyMap(spanish), keyEvent('KeyA', 'a'), isLatin), null);
+  assert.equal((mapPhysicalKey(spanish, physicalKeyMap(spanish), keyEvent('KeyA', 'ש'), isLatin) as { value: string }).value, 'a');
+});
+
+test('capitals follow each language: Turkish dotted İ, no capitals in Arabic', () => {
+  const state = { text: '', selection: { start: 0, end: 0 }, shift: true, pending: null };
+  assert.equal(applyKey(state, { kind: 'char', value: 'i' }, 'tr').text, 'İ');
+  assert.equal(layoutForLanguage('Levantine Arabic')!.cased, false);
 });
 
 test('the accent key puts a tonos on the next vowel, then switches off', () => {
@@ -829,4 +869,65 @@ test('keys edit at the caret, and backspace handles selections', () => {
   assert.equal(erased.text, 'θω');
   assert.equal(typed([{ kind: 'backspace' }]).text, '', 'backspace on empty text is harmless');
   assert.equal(typed([{ kind: 'space' }], 'Θα').text, 'Θα ');
+});
+
+// ------------------------------------------- fill-in-the-blank as a choice
+
+test('a cloze keeps its options with the answer among them', () => {
+  const result = validateExercise(
+    exercise({ type: 'cloze', prompt: 'Θέλω ένα ___.', answer: 'νερό', options: ['σπίτι', 'νερό', 'αύριο', 'Νερό!'] }),
+    'x',
+  );
+  assert.ok(typeof result === 'object');
+  assert.deepEqual(result.options, ['νερό', 'σπίτι', 'αύριο'], 'duplicates collapse, answer first before shuffling');
+
+  const noOptions = validateExercise(exercise({ type: 'cloze', prompt: 'Θέλω ένα ___.', answer: 'νερό' }), 'x');
+  assert.ok(typeof noOptions === 'object' && noOptions.options.length === 0);
+});
+
+test('older clozes get distractors from the lesson, never forms of the answer', () => {
+  const options = clozeOptions(
+    { answer: 'καφέ', options: [] },
+    ['καφές', 'νερό', 'καφέ', 'σπίτι', 'αύριο', 'γεια σου'],
+    (candidates) => candidates,
+  );
+  assert.equal(options[0], 'καφέ');
+  assert.ok(!options.includes('καφές'), 'another form of the answer would also fit');
+  assert.ok(!options.includes('γεια σου'), 'phrases are not used as single-word options');
+  assert.deepEqual(options.slice(1), ['νερό', 'σπίτι', 'αύριο']);
+});
+
+test('conjugation stays a typed answer', () => {
+  const result = validateExercise(
+    exercise({ type: 'conjugation', prompt: 'Η Άννα ___ (θέλω) νερό.', answer: 'θέλει', options: ['θέλει', 'θέλω'] }),
+    'x',
+  );
+  assert.ok(typeof result === 'object' && result.options.length === 0);
+});
+
+test('the right option rotates position from question to question', () => {
+  const options = ['right', 'b', 'c', 'd'];
+  const positions = Array.from({ length: 8 }, (_, i) =>
+    arrangeOptions(options, 'right', 'lesson-1|practice', i + 1).indexOf('right'),
+  );
+  for (let i = 1; i < positions.length; i += 1) {
+    assert.notEqual(positions[i], positions[i - 1], `same slot twice: ${positions}`);
+  }
+  assert.equal(new Set(positions).size, 4, 'every slot is used');
+  assert.deepEqual(
+    [...arrangeOptions(options, 'right', 'x', 3)].sort(),
+    [...options].sort(),
+    'nothing lost or added',
+  );
+  assert.deepEqual(arrangeOptions(options, 'right', 'x', 3), arrangeOptions(options, 'right', 'x', 3), 'stable');
+});
+
+test('keys without a position code are inferred from the English character', () => {
+  const greek = layoutForLanguage('Greek')!;
+  const map = physicalKeyMap(greek);
+  const isGreek = (c: string) => /[Ͱ-Ͽ]/u.test(c);
+  assert.equal(mapPhysicalKey(greek, map, keyEvent('', ';'), isGreek)?.kind, 'accent');
+  assert.equal(mapPhysicalKey(greek, map, keyEvent('', ':'), isGreek)?.kind, 'diaeresis');
+  assert.equal((mapPhysicalKey(greek, map, keyEvent('', 'a'), isGreek) as { value: string }).value, 'α');
+  assert.equal(mapPhysicalKey(greek, map, keyEvent('', '7'), isGreek), null);
 });

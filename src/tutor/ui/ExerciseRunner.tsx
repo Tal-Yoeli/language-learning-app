@@ -14,6 +14,8 @@ import {
 import { evaluateAnswerOnline } from '../api';
 import {
   answeredInWrongScript,
+  arrangeOptions,
+  itemNumber,
   dominantScript,
   looksLikeLanguage,
   revealsAnswer,
@@ -36,6 +38,7 @@ import type {
   StageId,
   Strand,
 } from '../types';
+import { clozeOptions } from '../validator';
 import { Button, colors, rtlStyle, styles as kit } from './kit';
 import TargetTextInput from './TargetTextInput';
 
@@ -124,17 +127,33 @@ export default function ExerciseRunner({
     setLanguageNote('');
   }, [item.id]);
 
-  const isChoice = item.type === 'multiple_choice';
+  // Fill-in-the-blank is answered by choosing the word; conjugation stays
+  // typed, since producing the form is the point there.
+  const isChoice = item.type === 'multiple_choice' || item.type === 'cloze';
   const isOrder = item.type === 'word_order';
   const answers = [item.answer, ...item.alternatives];
 
   // Generators tend to list the right option first. A shuffle seeded by the
   // item keeps the order stable across re-renders and resumes, and also fixes
   // lessons that were saved before this check existed.
-  const options = useMemo(
-    () => (isChoice ? seededShuffle(item.options, `${item.id}|${item.prompt}`) : item.options),
-    [isChoice, item.id, item.prompt, item.options],
-  );
+  const options = useMemo(() => {
+    if (!isChoice) return item.options;
+    const base =
+      item.type === 'cloze'
+        ? clozeOptions(
+            item,
+            [
+              ...lesson.targetWords.map((word) => word.term),
+              ...(lesson.content?.input.glossary.map((entry) => entry.form) ?? []),
+            ],
+            (candidates) => seededShuffle(candidates, `${item.id}|distractors`),
+          )
+        : item.options;
+    // Comprehension questions and practice items rotate separately, each from
+    // its own lesson-specific starting slot.
+    const series = item.id.startsWith('question') ? 'questions' : 'practice';
+    return arrangeOptions(base, item.answer, `${lesson.id}|${series}`, itemNumber(item.id));
+  }, [isChoice, item, lesson.id, lesson.targetWords, lesson.content]);
 
   // Guidance must be in the mother tongue and must not contain the answer.
   // Checked again here because lessons saved earlier were not validated for it.
@@ -166,7 +185,8 @@ export default function ExerciseRunner({
 
     const id = ++checkId.current;
     setChecking(true);
-    let result = evaluateLocally(item, answer);
+    // A chosen option is right or wrong exactly; no typo leniency applies.
+    let result = evaluateLocally(isChoice ? { ...item, type: 'multiple_choice' } : item, answer);
 
     if (!result) {
       if (online && item.type !== 'warmup') {
@@ -369,6 +389,7 @@ export default function ExerciseRunner({
             // The answer's language decides the keyboard: Greek keys for an
             // answer in Greek, the phone's own keyboard for Hebrew.
             languageName={answerLanguage}
+            allowInApp={!answerInMotherTongue}
             multiline={item.type === 'translate' || item.type === 'error_correction'}
             onChangeText={(text) => {
               setResponse(text);

@@ -79,6 +79,12 @@ import SyncChoiceDialog from './ui/SyncChoiceDialog';
 import { columnStyle, useResponsiveLayout } from './ui/useResponsiveLayout';
 import TutorLessonScreen from './tutor/ui/TutorLessonScreen';
 import { useTutorSync } from './tutor/tutorSync';
+import { genderLabels, proposeSplits } from './lib/cardForms';
+import {
+  findSupportedLanguage,
+  SUPPORTED_LANGUAGES,
+  type SupportedLanguage,
+} from './tutor/languages';
 import type { NewWord } from './tutor/types';
 import {
   analyzeLearningMaterial,
@@ -518,6 +524,9 @@ export default function AppV5() {
   // declaratively. An effect that cleared the queue separately would race the
   // effect that builds it: both run in the same commit, the clear would win,
   // and the builder's dependencies would not change again to retry.
+  // 'deck' reviews the selected deck; 'weak' reviews every needs-work and
+  // learning card from all decks of the selected language in one round.
+  const [reviewScope, setReviewScope] = useState<'deck' | 'weak'>('deck');
   const [practice, setPractice] = useState<{ deckId: string; ids: string[] }>({
     deckId: '',
     ids: [],
@@ -529,7 +538,6 @@ export default function AppV5() {
   const [reviewDirection, setReviewDirection] = useState<
     'to-native' | 'to-learning'
   >('to-native');
-  const [newLanguageName, setNewLanguageName] = useState('');
   const [newDeckName, setNewDeckName] = useState('');
   const [deckGoal, setDeckGoal] = useState('');
   const [deckGoalLoading, setDeckGoalLoading] = useState(false);
@@ -644,6 +652,13 @@ export default function AppV5() {
     );
   }, [cards, cardSearch]);
 
+  // Cards holding several forms of one word (καλός/καλή/καλό) that can be
+  // split so each form is practised on its own.
+  const splitProposals = useMemo(
+    () => proposeSplits(cards, genderLabels(library.motherTongue)),
+    [cards, library.motherTongue],
+  );
+
   const strongCardCount = useMemo(
     () => cards.filter((card) => cardStrength(card) === 'strong').length,
     [cards],
@@ -674,15 +689,33 @@ export default function AppV5() {
   // rather than a useMemo: grading a card mutates `cards`, which would
   // otherwise reshuffle the round mid-practice and re-roll the randomness on
   // every render.
-  const reviewCards = useMemo(
-    () =>
-      practice.deckId && practice.deckId === selectedDeck?.id
-        ? practice.ids
-            .map((id) => cards.find((card) => card.id === id))
-            .filter((card): card is Flashcard => Boolean(card))
-        : [],
-    [practice, selectedDeck?.id, cards],
+  // Every card of the selected language, for the cross-deck review. Cards are
+  // looked up here (not only in the weak pool), so a card that turns strong
+  // mid-round still finishes the round instead of shifting the queue.
+  const languageCards = useMemo(
+    () => selectedLanguage?.decks.flatMap((deck) => deck.cards) ?? [],
+    [selectedLanguage],
   );
+  const weakPool = useMemo(
+    () =>
+      languageCards.filter((card) => {
+        const strength = cardStrength(card);
+        return strength === 'needs-work' || strength === 'learning';
+      }),
+    [languageCards],
+  );
+  // Identifies what the current round was built from.
+  const reviewKey =
+    reviewScope === 'weak'
+      ? `weak:${selectedLanguage?.id ?? ''}`
+      : selectedDeck?.id ?? '';
+  const reviewCards = useMemo(() => {
+    if (!practice.deckId || practice.deckId !== reviewKey) return [];
+    const source = reviewScope === 'weak' ? languageCards : cards;
+    return practice.ids
+      .map((id) => source.find((card) => card.id === id))
+      .filter((card): card is Flashcard => Boolean(card));
+  }, [practice, reviewKey, reviewScope, languageCards, cards]);
   const activeCard = reviewCards[cardIndex] ?? null;
   const reverseReview = reviewDirection === 'to-learning';
   const learningLanguageName = selectedLanguage?.name ?? 'Learning language';
@@ -843,19 +876,19 @@ export default function AppV5() {
   // what makes practice unlimited — the queue simply refills. It is the only
   // writer of `practice`, which is what keeps it free of effect-ordering races.
   useEffect(() => {
-    const deckId = selectedDeck?.id;
+    const pool = reviewScope === 'weak' ? weakPool : cards;
 
-    if (!storageReady || !deckId || !cards.length) return;
-    if (practice.deckId === deckId && reviewCards.length) return;
+    if (!storageReady || !reviewKey || !pool.length) return;
+    if (practice.deckId === reviewKey && reviewCards.length) return;
 
     setPractice({
-      deckId,
-      ids: buildPracticeQueue(cards, {
-        length: Math.max(cards.length, 12),
+      deckId: reviewKey,
+      ids: buildPracticeQueue(pool, {
+        length: Math.max(pool.length, 12),
       }).map((card) => card.id),
     });
     setCardIndex(0);
-  }, [storageReady, selectedDeck?.id, cards, practice.deckId, reviewCards.length]);
+  }, [storageReady, reviewScope, reviewKey, weakPool, cards, practice.deckId, reviewCards.length]);
 
   // Refreshed when the AI tab opens and after each AI call.
   //
@@ -1461,10 +1494,15 @@ export default function AppV5() {
     }
   }
 
-  function addLanguage() {
-    const name = newLanguageName.trim();
-    if (!name) {
-      setNotice('Enter the language name first.');
+  /**
+   * Adds a language folder for one of the supported languages. Only those are
+   * offered, because each has an in-app keyboard and voice settings; folders
+   * created earlier under other names keep working.
+   */
+  function addLanguage(language: SupportedLanguage) {
+    const name = language.name;
+    if (library.languages.some((item) => findSupportedLanguage(item.name)?.name === name)) {
+      setNotice(`${name} is already in your library.`);
       return;
     }
 
@@ -1477,14 +1515,13 @@ export default function AppV5() {
         {
           id: languageId,
           name,
-          speechLocale: inferSpeechLocale(name),
+          speechLocale: language.speechLocale,
           decks: [{ id: deckId, name: 'General', cards: [] }],
         },
       ],
       selectedLanguageId: languageId,
       selectedDeckId: deckId,
     }));
-    setNewLanguageName('');
     setNotice(`Created the ${name} language folder.`);
   }
 
@@ -1734,18 +1771,89 @@ export default function AppV5() {
     setScreen('library');
   }
 
+  /**
+   * Updates cards across every deck of the selected language. Card ids are
+   * unique, so this finds a card wherever it lives — needed by the cross-deck
+   * review, where the card on screen may belong to another deck.
+   */
+  function updateLanguageCards(
+    update: (cards: Flashcard[]) => Flashcard[],
+    message?: string,
+  ) {
+    if (!selectedLanguage) return;
+    setLibrary((current) => ({
+      ...current,
+      languages: current.languages.map((language) =>
+        language.id === selectedLanguage.id
+          ? {
+              ...language,
+              decks: language.decks.map((deck) => ({ ...deck, cards: update(deck.cards) })),
+            }
+          : language,
+      ),
+    }));
+    if (message) setNotice(message);
+  }
+
+  /**
+   * Replaces each multi-form card with one card per form, in the same place in
+   * the deck. Each new card inherits the original's review history, so no
+   * progress is lost; their schedules then diverge as they are practised.
+   */
+  function splitMultiFormCards() {
+    if (!splitProposals.length || !selectedDeck) return;
+    const preview = splitProposals
+      .slice(0, 8)
+      .map((proposal) => `${proposal.original}  →  ${proposal.forms.map((form) => form.term).join(' · ')}`)
+      .join('\n');
+    const more = splitProposals.length > 8 ? `\n…and ${splitProposals.length - 8} more` : '';
+    const created = splitProposals.reduce((sum, proposal) => sum + proposal.forms.length, 0);
+
+    setConfirmRequest({
+      title: `Split ${splitProposals.length} card${splitProposals.length === 1 ? '' : 's'} into ${created}?`,
+      message: `${preview}${more}\n\nEach new card keeps the original's progress. Back up first if you want a copy of the deck as it is.`,
+      confirmLabel: 'Split cards',
+      onConfirm: () => {
+        const byId = new Map(splitProposals.map((proposal) => [proposal.cardId, proposal]));
+        updateSelectedDeck(
+          (deck) => ({
+            ...deck,
+            cards: deck.cards.flatMap((card) => {
+              const proposal = byId.get(card.id);
+              if (!proposal) return [card];
+              return proposal.forms.map((form) => ({
+                ...card,
+                ...form,
+                id: createId('card'),
+              }));
+            }),
+          }),
+          `Split ${splitProposals.length} card${splitProposals.length === 1 ? '' : 's'} into ${created} separate cards.`,
+        );
+        // The running round holds the old ids; start a fresh one.
+        setPractice((current) => ({ ...current, ids: [] }));
+        setCardIndex(0);
+      },
+    });
+  }
+
+  function changeReviewScope(scope: 'deck' | 'weak') {
+    if (scope === reviewScope) return;
+    void Haptics.selectionAsync();
+    setReviewScope(scope);
+    setShowTranslation(false);
+    setCardIndex(0);
+  }
+
   function markCard(grade: Grade) {
     if (!activeCard) return;
 
     const wasDue = isDue(activeCard);
     const reviewedCard = applyReviewResult(activeCard, grade);
 
-    updateSelectedDeck((deck) => ({
-      ...deck,
-      cards: deck.cards.map((card) =>
-        card.id === activeCard.id ? reviewedCard : card,
-      ),
-    }));
+    updateLanguageCards((deckCards) =>
+      deckCards.map((card) => (card.id === activeCard.id ? reviewedCard : card)),
+    );
     setShowTranslation(false);
 
     // Emptying the round makes the effect above build a fresh one, so practice
@@ -1796,10 +1904,9 @@ export default function AppV5() {
       return;
     }
 
-    updateSelectedDeck(
-      (deck) => ({
-        ...deck,
-        cards: deck.cards.map((card) =>
+    updateLanguageCards(
+      (deckCards) =>
+        deckCards.map((card) =>
           card.id === editingCardId
             ? {
                 ...card,
@@ -1812,7 +1919,6 @@ export default function AppV5() {
               }
             : card,
         ),
-      }),
       'Card updated.',
     );
     setEditingCardId('');
@@ -1825,11 +1931,8 @@ export default function AppV5() {
       confirmLabel: 'Delete',
       destructive: true,
       onConfirm: () => {
-        updateSelectedDeck(
-          (deck) => ({
-            ...deck,
-            cards: deck.cards.filter((card) => card.id !== target.id),
-          }),
+        updateLanguageCards(
+          (deckCards) => deckCards.filter((card) => card.id !== target.id),
           'Card deleted.',
         );
         setEditingCardId('');
@@ -2469,22 +2572,21 @@ export default function AppV5() {
               ))}
             </View>
           </ScrollView>
-          <View style={styles.inlineForm}>
-            <TextInput
-              accessibilityLabel="New language name"
-              onChangeText={setNewLanguageName}
-              placeholder="Language name"
-              placeholderTextColor="#79838C"
-              style={[styles.input, styles.inlineInput]}
-              value={newLanguageName}
-            />
-            <Pressable
-              accessibilityRole="button"
-              onPress={addLanguage}
-              style={styles.compactButton}
-            >
-              <Text style={styles.compactButtonText}>Add language</Text>
-            </Pressable>
+          <Text style={styles.label}>Add a language</Text>
+          <View style={[styles.chipRow, { flexWrap: 'wrap' }]}>
+            {SUPPORTED_LANGUAGES.filter(
+              (language) =>
+                !library.languages.some(
+                  (item) => findSupportedLanguage(item.name)?.name === language.name,
+                ),
+            ).map((language) => (
+              <ChoiceChip
+                key={language.name}
+                active={false}
+                label={`+ ${language.name} · ${language.nativeName}`}
+                onPress={() => addLanguage(language)}
+              />
+            ))}
           </View>
           <View style={styles.fieldGroup}>
             <Text style={styles.label}>Translation language</Text>
@@ -2682,6 +2784,17 @@ export default function AppV5() {
 
         {showAllCards ? (
           <View style={styles.panel}>
+            {splitProposals.length ? (
+              <View style={styles.caughtUpBox}>
+                <Text style={styles.caughtUpTitle}>
+                  {splitProposals.length} card{splitProposals.length === 1 ? ' holds' : 's hold'} several forms of one word
+                </Text>
+                <Text style={styles.panelText}>
+                  For example {splitProposals[0].original}. Split them to practise each form as its own card.
+                </Text>
+                <ActionButton label="Review and split" onPress={splitMultiFormCards} />
+              </View>
+            ) : null}
             {cards.length > 8 ? (
               <TextInput
                 accessibilityLabel="Search cards"
@@ -2829,14 +2942,44 @@ export default function AppV5() {
           <View>
             <Text style={styles.sectionLabel}>Quick review</Text>
             <Text style={styles.contextText}>
-              {selectedLanguage?.name} / {selectedDeck?.name}
+              {reviewScope === 'weak'
+                ? `${selectedLanguage?.name} / weak words from all decks`
+                : `${selectedLanguage?.name} / ${selectedDeck?.name}`}
             </Text>
           </View>
           <Text style={styles.reviewCount}>
-            {dueCards.length} due
-            {weakCardCount ? ` · ${weakCardCount} need work` : ''}
+            {reviewScope === 'weak'
+              ? `${weakPool.length} to strengthen`
+              : `${dueCards.length} due${weakCardCount ? ` · ${weakCardCount} need work` : ''}`}
           </Text>
         </View>
+        {languageCards.length ? (
+          <View
+            accessibilityLabel="What to review"
+            accessibilityRole="radiogroup"
+            style={styles.segmentedControl}
+          >
+            <ChoiceChip
+              active={reviewScope === 'deck'}
+              label="This deck"
+              onPress={() => changeReviewScope('deck')}
+            />
+            <ChoiceChip
+              active={reviewScope === 'weak'}
+              label={`Needs work + learning · all decks (${weakPool.length})`}
+              onPress={() => changeReviewScope('weak')}
+            />
+          </View>
+        ) : null}
+        {reviewScope === 'weak' && !weakPool.length ? (
+          <View style={styles.caughtUpBox}>
+            <Text style={styles.caughtUpTitle}>Nothing to strengthen</Text>
+            <Text style={styles.panelText}>
+              No card in your {selectedLanguage?.name} decks is marked “needs
+              work” or “learning” right now.
+            </Text>
+          </View>
+        ) : null}
         {cards.length ? (
           <View
             accessibilityLabel="Review direction"
@@ -2855,7 +2998,7 @@ export default function AppV5() {
             />
           </View>
         ) : null}
-        {!dueCards.length && cards.length ? (
+        {reviewScope === 'deck' && !dueCards.length && cards.length ? (
           <View style={styles.caughtUpBox}>
             <Text style={styles.caughtUpTitle}>You are caught up</Text>
             <Text style={styles.panelText}>
