@@ -1,4 +1,5 @@
 import { normalizeAnswer } from '../lib/learning.ts';
+import { findSupportedLanguage, type Script } from './languages.ts';
 
 /**
  * Small, deterministic language checks used to keep AI output honest:
@@ -10,8 +11,6 @@ import { normalizeAnswer } from '../lib/learning.ts';
  * returns "unknown" and every check passes, rather than guessing.
  */
 
-type Script = 'hebrew' | 'arabic' | 'greek' | 'cyrillic' | 'latin';
-
 const SCRIPT_RANGES: Record<Script, RegExp> = {
   hebrew: /[֐-׿]/u,
   arabic: /[؀-ۿݐ-ݿࢠ-ࣿ]/u,
@@ -20,26 +19,13 @@ const SCRIPT_RANGES: Record<Script, RegExp> = {
   latin: /[A-Za-zÀ-ɏ]/u,
 };
 
-const LANGUAGE_SCRIPTS: Array<[RegExp, Script, string]> = [
-  [/hebrew|עברית/i, 'hebrew', 'he'],
-  [/arabic|عربي/i, 'arabic', 'ar'],
-  [/greek|ελληνικ/i, 'greek', 'el'],
-  [/russian|ukrainian|bulgarian/i, 'cyrillic', 'ru'],
-  [/english/i, 'latin', 'en'],
-  [/spanish/i, 'latin', 'es'],
-  [/french/i, 'latin', 'fr'],
-  [/italian/i, 'latin', 'it'],
-  [/german/i, 'latin', 'de'],
-  [/portuguese/i, 'latin', 'pt'],
-];
-
 export function scriptForLanguage(languageName: string): Script | null {
-  return LANGUAGE_SCRIPTS.find(([pattern]) => pattern.test(languageName))?.[1] ?? null;
+  return findSupportedLanguage(languageName)?.script ?? null;
 }
 
 /** BCP-47 tag used as a keyboard/spell-check hint, or undefined if unknown. */
 export function localeForLanguage(languageName: string): string | undefined {
-  return LANGUAGE_SCRIPTS.find(([pattern]) => pattern.test(languageName))?.[2];
+  return findSupportedLanguage(languageName)?.locale;
 }
 
 /** The script most of the text's letters belong to, or null if none. */
@@ -190,4 +176,35 @@ export function textUsesWord(text: string, term: string) {
   if (word.includes(' ') || word.length < 5) return false;
   const stem = word.slice(0, word.length - 2);
   return normalized.split(' ').some((token) => token.length >= 4 && token.startsWith(stem));
+}
+
+/**
+ * Orders the options of a choice question. The answer's position rotates
+ * through the slots from one question to the next (`index`), starting at a
+ * lesson-specific offset, so it is never in the same place twice in a row
+ * and every position is used about equally — a plain shuffle can put it
+ * first several times running, which learners rightly notice. The other
+ * options are shuffled around it.
+ */
+export function arrangeOptions(
+  options: string[],
+  answer: string,
+  lessonSeed: string,
+  index: number,
+): string[] {
+  const answerKey = normalizeAnswer(answer);
+  const position = options.findIndex((option) => normalizeAnswer(option) === answerKey);
+  if (position < 0 || options.length < 2) return seededShuffle(options, `${lessonSeed}|${index}`);
+  const others = seededShuffle(
+    options.filter((_, i) => i !== position),
+    `${lessonSeed}|${index}|others`,
+  );
+  const slot = (hash(lessonSeed) + index) % options.length;
+  return [...others.slice(0, slot), options[position], ...others.slice(slot)];
+}
+
+/** The number at the end of an item id ("practice-3" → 3), or a hash. */
+export function itemNumber(id: string) {
+  const match = id.match(/(\d+)$/);
+  return match ? Number(match[1]) : hash(id);
 }

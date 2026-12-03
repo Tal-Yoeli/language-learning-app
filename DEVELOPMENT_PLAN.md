@@ -608,6 +608,20 @@ web build with a saved lesson containing the original problems.
   as separate recognition/recall evidence (the card stores one counter).
 - Only a Greek in-app layout exists; other languages use the system keyboard.
 
+### Feedback round 3 (2026-12-03)
+
+| Request | What changed |
+| --- | --- |
+| On a computer, the app keyboard should work with the computer keyboard | Physical keys type the learning language by **position** (`KeyboardEvent.code`), whatever layout the computer is set to: the A key gives α / ش / ф. Greek `;` is the accent and `Shift+;` the diaeresis, as on a Greek keyboard. Shortcuts, Enter, arrows and a computer that already types that alphabet pass through. On-screen keys show the computer key in a corner. The app keyboard is now on by default on computers too; answers in the mother tongue keep the normal keyboard. Fast typing is handled (keyboard state in refs). |
+| Keyboards for more languages | `src/tutor/languages.ts` registry: Greek, Levantine Arabic, Spanish, French, Italian, German, Portuguese, Turkish, Russian, English, Hebrew — each with an in-app layout (`keyboard.ts`): standard Greek, Arabic, Russian ЙЦУКЕН and Hebrew layouts; Latin languages get QWERTY plus a row of their accented letters. |
+| Only those languages can be learned | "Add a language" in Manage library is now a list of the supported languages (free-text names removed). Existing folders, whatever their name, keep working (matched by alias). |
+| Fill-in-the-blank should be a choice of words whose distractors make no sense; conjugation unchanged | Cloze is answered by choosing among 4 words. The generator is told distractors must clearly not fit (no synonyms, no other forms). Lessons saved earlier get distractors from the lesson's words, never other forms of the answer. Conjugation stays typed. |
+| (Found while testing) Right answer still often first | Options are now **arranged**, not just shuffled: the answer's position rotates from question to question (never the same slot twice in a row, every slot used), from a lesson-specific start. |
+| Practise all "needs work" and "learning" words from all decks at once | Quick review has a second mode, "Needs work + learning · all decks", building one weighted round across every deck of the language. Grading, editing and deleting update the card in its own deck. |
+| Split cards holding several forms of one adjective | `src/lib/cardForms.ts` detects `καλός/καλή/καλό`, `ο καλός, η καλή, το καλό`, `καλός, -ή, -ό`, `όμορφος -η -ο`, `καλός (-ή, -ό)` (also Arabic and Latin-language forms) and leaves phrases and unrelated words alone. "All cards" shows "Review and split": a preview, then one card per form. Each new card keeps the original's progress; the example stays on the form it uses; translations are matched form by form, with gender labels (זכר/נקבה/סתמי) when forms would otherwise share a translation. |
+
+Tests: 157/157 (keyboards for every language, physical-key mapping incl. missing key codes, Turkish/Arabic casing, cloze options and fallback, answer rotation, 9 card-splitting tests). Checked in the web build with an injected library and lesson. Needs a redeploy of `generate-lesson` (4-word cloze options) to take effect for new lessons.
+
 ---
 
 ## 10. Change history
@@ -619,3 +633,4 @@ web build with a saved lesson containing the original problems.
 | 2026-12-02 | 1 | Feedback round 1: mother-tongue guidance, wrong-language answers, non-revealing hints and retry pointers, shuffled options, role-play timeouts and minimum length, web keyboard language hint. |
 | 2026-12-02 | 1 | Feedback round 2: in-app Greek keyboard, quoted-fragment hint check, no 50/50 retries, 4 options, build stamp. Tag `phase-1-final`. |
 | 2026-12-02 | 2 | Learner model, difficulty controller, adaptive planner, learner profile, lesson-data sync (additive migration), 142/142 tests. |
+| 2026-12-03 | 2 | Feedback round 3: keyboards for 11 languages with computer-key mapping, supported-language picker, cloze as word choice, rotating answer position, cross-deck weak-word review, splitting multi-form cards. |

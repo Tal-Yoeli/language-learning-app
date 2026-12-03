@@ -87,6 +87,29 @@ function sameTokens(a: string[], b: string[]) {
  * Word-order tiles must never already be in the right order, or the exercise
  * answers itself. Rotating by one is enough and keeps this deterministic.
  */
+/**
+ * Options for a fill-in-the-blank: the generated ones, or — for lessons made
+ * before cloze became a choice — the answer plus up to three other words from
+ * the lesson that are not forms of the answer. Order is decided on screen.
+ */
+export function clozeOptions(
+  exercise: Pick<Exercise, 'answer' | 'options'>,
+  lessonWords: string[],
+  pick: (candidates: string[]) => string[],
+) {
+  if (exercise.options.length >= 3) return exercise.options;
+  const answer = normalizeAnswer(exercise.answer);
+  const stem = answer.slice(0, Math.max(3, answer.length - 2));
+  const candidates = Array.from(
+    new Map(
+      lessonWords
+        .map((word) => [normalizeAnswer(word), word.trim()] as const)
+        .filter(([key]) => key && key !== answer && !key.startsWith(stem) && !key.includes(' ')),
+    ).values(),
+  );
+  return [exercise.answer, ...pick(candidates).slice(0, 3)];
+}
+
 export function scrambleTokens(tokens: string[]) {
   if (tokens.length < 2) return tokens.slice();
   const rotated = [...tokens.slice(1), tokens[0]];
@@ -141,7 +164,24 @@ export function validateExercise(
       if (!match) return 'answer is not one of the options';
       return { ...exercise, options: unique, answer: match, alternatives: [] };
     }
-    case 'cloze':
+    case 'cloze': {
+      const prompt = normalizeBlank(exercise.prompt);
+      if (countBlanks(prompt) !== 1) return 'needs exactly one blank';
+      // A cloze is answered by choosing a word. Keep distinct options, make
+      // sure the answer is among them; too few options and the screen fills
+      // in distractors from the lesson's own words (see clozeOptions).
+      // First occurrence wins, so the answer keeps its exact spelling.
+      const seen = new Set<string>();
+      const unique = [exercise.answer, ...exercise.options]
+        .filter((option) => {
+          const key = normalizeAnswer(option);
+          if (!key || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .slice(0, 5);
+      return { ...exercise, prompt, options: unique.length >= 3 ? unique : [], alternatives: [] };
+    }
     case 'conjugation': {
       const prompt = normalizeBlank(exercise.prompt);
       if (countBlanks(prompt) !== 1) return 'needs exactly one blank';

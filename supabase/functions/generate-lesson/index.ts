@@ -109,7 +109,7 @@ function system(learning: string, mother: string, level: string, count: number) 
     '',
     `practice: exactly ${count} exercises, ordered from easy (recognition) to hard (free production), using at least 4 different types and the target words. Field use per type:`,
     '- multiple_choice: prompt = question or sentence; options = 4 choices; answer = exact copy of the correct option.',
-    '- cloze: prompt = target-language sentence with exactly one blank written as ___; answer = the missing word(s); alternatives = other fully correct fillers.',
+    '- cloze: prompt = target-language sentence with exactly one blank written as ___; answer = the missing word; options = 4 single words: the answer plus 3 distractors that clearly do NOT fit the sentence (a different meaning that makes the sentence nonsense) — never synonyms, never other forms of the answer, never another word that would also be correct. alternatives = empty.',
     '- conjugation: like cloze, but the blank is a verb form; put the infinitive/lemma in brackets after the blank, e.g. "Χθες ___ (πηγαίνω) στη θάλασσα."',
     '- word_order: answer = a correct sentence of 4-8 words; options = exactly the same words, shuffled.',
     `- translate: prompt = a sentence in ${mother}; answer = its natural ${learning} translation; alternatives = other correct translations.`,
