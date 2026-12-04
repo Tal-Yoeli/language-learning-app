@@ -9,8 +9,8 @@ in the Phase 0 conversation on 2026-11-30; its requirements are summarised in
 | --- | --- | --- |
 | 0 — Project analysis | **Done** (2026-11-30) | — |
 | 1 — Lesson engine MVP | **Implemented and deployed** (2026-11-30); awaiting your test | ☑ (started 2026-11-30) |
-| 2 — Learner model & adaptivity | **Implemented** (2026-12-02); migration + redeploy pending | ☑ (started 2026-12-02) |
-| 3 — Progress tab & navigation | Not started | ☐ |
+| 2 — Learner model & adaptivity | **Done** (2026-12-02/03; merged in PRs #4, #5). Migration still to apply | ☑ (started 2026-12-02) |
+| 3 — Progress tab & navigation | **Implemented** (2026-12-04) — awaiting your test | ☑ (started 2026-12-04) |
 | 4 — Audio & AI tutor | Not started | ☐ |
 | 5 — Curriculum & personalisation | Not started | ☐ |
 | 6 — Multi-user readiness | Not started | ☐ |
@@ -622,9 +622,69 @@ web build with a saved lesson containing the original problems.
 
 Tests: 157/157 (keyboards for every language, physical-key mapping incl. missing key codes, Turkish/Arabic casing, cloze options and fallback, answer rotation, 9 card-splitting tests). Checked in the web build with an injected library and lesson. Needs a redeploy of `generate-lesson` (4-word cloze options) to take effect for new lessons.
 
+## 10. Phase 3 report (2026-12-04)
+
+### What was built
+
+- **Progress tab** (replaces the Add tab in the navigation):
+  - Working level with abilities achieved per CEFR level (marked as an
+    internal estimate, not a certificate).
+  - **Can-do map** for the curriculum with the brief's statuses. *Achieved*
+    needs the real-life task done independently: one task achieved with
+    ≥75% of answers on one's own, or achieved in two lessons. Finishing a
+    lesson alone is never enough. *Needs review* after 30 days without
+    showing it again, or when a grammar topic it relies on has become weak.
+    Each row says why it has its status.
+  - Skills and grammar topics from the learner model, with trend arrows;
+    "Not assessed yet" below four answers.
+  - Words: in your decks / you recognise / you recall / used on your own.
+    Each word counted once across cards and lessons, levels nested (no double
+    counting).
+  - Last 8 weeks: practice per week (cards and lesson answers) as a
+    single-series bar chart, with lesson independence as a separate text row
+    (no second axis).
+  - Frequent mistakes grouped by grammar topic or error kind, with the latest
+    example. Lesson history.
+- **Add card stays available**: the same form, opened from Today's "Add
+  cards", from the deck's card list ("Add a card to this deck"), with a
+  "Back to Today" link. Nothing was removed.
+- **Today**: one clear next step with a fixed priority (add first words →
+  finish an unfinished lesson → review due cards → today's lesson →
+  strengthen weak words → done for today). Review steps scroll to Quick review
+  and pick the right mode. "Today's lesson" stays one tap away. The daily goal
+  now says that card reviews and lesson answers both count, each once.
+- Small fixes found while testing: the Today title no longer runs under the XP
+  badge on narrow phones; the cross-deck review chip has a shorter label that
+  fits.
+
+### Files
+
+- New: `src/tutor/progress.ts` (pure rules), `src/tutor/ui/ProgressScreen.tsx`,
+  `tests/progress.test.mts`.
+- Modified: `src/AppV5.tsx` (navigation, Today next step, add-card back link and
+  entry points, Progress screen hook-in), `src/tutor/version.ts`, `package.json`.
+- No data, schema or AI-function changes.
+
+### Tests
+
+- `npm run test:learning`: **166/166** (9 new: can-do statuses including
+  needs-review by time and by weakened grammar, level coverage, vocabulary
+  counting without duplicates, mistake grouping, weekly trend, next-step
+  priority).
+- `tsc --noEmit` passes. Web build exercised at desktop and 375 px with an
+  injected three-lesson history: every Progress section, Today's next step and
+  its scroll, the add-card screen and its back link.
+
+### Known limitations
+
+- Trends start from what is recorded: lessons before Phase 2 have no evidence,
+  and older flashcard days only have totals.
+- The can-do map shows the curriculum's goals (A1–B1); B2+ comes with Phase 5.
+- No placement test yet; the working level is still self-declared (Phase 5).
+
 ---
 
-## 10. Change history
+## 11. Change history
 
 | Date | Phase | Change |
 | --- | --- | --- |
@@ -634,3 +694,4 @@ Tests: 157/157 (keyboards for every language, physical-key mapping incl. missing
 | 2026-12-02 | 1 | Feedback round 2: in-app Greek keyboard, quoted-fragment hint check, no 50/50 retries, 4 options, build stamp. Tag `phase-1-final`. |
 | 2026-12-02 | 2 | Learner model, difficulty controller, adaptive planner, learner profile, lesson-data sync (additive migration), 142/142 tests. |
 | 2026-12-03 | 2 | Feedback round 3: keyboards for 11 languages with computer-key mapping, supported-language picker, cloze as word choice, rotating answer position, cross-deck weak-word review, splitting multi-form cards. |
+| 2026-12-04 | 3 | Progress tab (can-do map, skills, grammar, words, trends, mistakes, history), add-card kept via Today and deck list, Today next step, 166/166 tests. Tag `phase-2-final` before starting. |
