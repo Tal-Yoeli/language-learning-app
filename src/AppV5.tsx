@@ -10,7 +10,9 @@ import {
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import { StatusBar } from 'expo-status-bar';
+import ArrowLeft from 'lucide-react-native/icons/arrow-left';
 import BookOpen from 'lucide-react-native/icons/book-open';
+import ChartColumn from 'lucide-react-native/icons/chart-column';
 import Camera from 'lucide-react-native/icons/camera';
 import Check from 'lucide-react-native/icons/check';
 import ChevronDown from 'lucide-react-native/icons/chevron-down';
@@ -79,6 +81,10 @@ import SyncChoiceDialog from './ui/SyncChoiceDialog';
 import { columnStyle, useResponsiveLayout } from './ui/useResponsiveLayout';
 import TutorLessonScreen from './tutor/ui/TutorLessonScreen';
 import { useTutorSync } from './tutor/tutorSync';
+import ProgressScreen from './tutor/ui/ProgressScreen';
+import { nextBestAction } from './tutor/progress';
+import { activeLessonFor } from './tutor/state';
+import { loadTutorState, useTutorState } from './tutor/tutorStore';
 import { genderLabels, proposeSplits } from './lib/cardForms';
 import {
   findSupportedLanguage,
@@ -122,7 +128,9 @@ import {
 } from './lib/engagement';
 import { fetchAiBudget, supabase, type AiBudget } from './lib/supabase';
 
-type Screen = 'library' | 'lesson' | 'add' | 'ai';
+// 'add' is still a screen (opened from Today and the deck's card list), but
+// no longer a tab: the Progress tab took its place (brief §3).
+type Screen = 'library' | 'lesson' | 'progress' | 'add' | 'ai';
 
 const NAV_ITEMS: Array<NavItem<Screen>> = [
   {
@@ -132,7 +140,7 @@ const NAV_ITEMS: Array<NavItem<Screen>> = [
     hint: 'Goal, streak and decks',
   },
   { key: 'lesson', label: 'Lesson', icon: BookOpen, hint: 'Practice and speak' },
-  { key: 'add', label: 'Add', icon: Plus, hint: 'Create a card by hand' },
+  { key: 'progress', label: 'Progress', icon: ChartColumn, hint: 'Skills, abilities and trends' },
   { key: 'ai', label: 'AI', icon: Sparkles, hint: 'Generate cards and feedback' },
 ];
 
@@ -527,6 +535,9 @@ export default function AppV5() {
   // 'deck' reviews the selected deck; 'weak' reviews every needs-work and
   // learning card from all decks of the selected language in one round.
   const [reviewScope, setReviewScope] = useState<'deck' | 'weak'>('deck');
+  // Lets Today's next-step button bring Quick review into view.
+  const todayScrollRef = useRef<ScrollView>(null);
+  const reviewSectionY = useRef(0);
   const [practice, setPractice] = useState<{ deckId: string; ids: string[] }>({
     deckId: '',
     ids: [],
@@ -837,6 +848,10 @@ export default function AppV5() {
   // Lesson data (guided lessons and their history) follows the account too;
   // merged lesson by lesson rather than overwritten, see src/tutor/state.ts.
   useTutorSync(storageReady);
+  const { state: tutorState } = useTutorState();
+  useEffect(() => {
+    void loadTutorState();
+  }, []);
 
   useEffect(() => {
     if (!activityReady) return;
@@ -2432,9 +2447,36 @@ export default function AppV5() {
   function renderLibrary() {
     const goalProgress = Math.min(activity.todayProgress / DAILY_GOAL, 1);
     const goalComplete = activity.todayProgress >= DAILY_GOAL;
+    const today = getLocalDateKey();
+    const unfinished = selectedDeck ? activeLessonFor(tutorState, selectedDeck.id) : null;
+    const lessonDoneToday = tutorState.history.some(
+      (entry) =>
+        entry.status === 'completed' &&
+        entry.languageId === selectedLanguage?.id &&
+        getLocalDateKey(new Date(entry.completedAt)) === today,
+    );
+    const next = nextBestAction({
+      cardCount: cards.length,
+      unfinishedLesson: unfinished?.goal.canDo ?? null,
+      dueCards: dueCards.length,
+      lessonDoneToday,
+      weakWords: weakPool.length,
+    });
+    const runNext = () => {
+      if (next.kind === 'resume_lesson' || next.kind === 'start_lesson') {
+        changeScreen('lesson');
+      } else if (next.kind === 'add_cards') {
+        changeScreen('add');
+      } else {
+        if (next.kind === 'strengthen') changeReviewScope('weak');
+        else if (next.kind === 'review_due') changeReviewScope('deck');
+        todayScrollRef.current?.scrollTo({ y: reviewSectionY.current, animated: true });
+      }
+    };
 
     return (
       <ScrollView
+        ref={todayScrollRef}
         contentContainerStyle={[styles.scrollContent, contentColumn]}
       >
         <Header
@@ -2449,7 +2491,8 @@ export default function AppV5() {
               <View style={styles.dailyIconBox}>
                 <Flame color="#B65F32" size={22} strokeWidth={2.4} />
               </View>
-              <View>
+              {/* Shrinks so a long title wraps instead of running under the XP badge. */}
+              <View style={{ flexShrink: 1 }}>
                 <Text style={styles.dailyEyebrow}>TODAY</Text>
                 <Text style={styles.dailyTitle}>
                   {goalComplete ? 'Goal complete' : 'Keep your momentum'}
@@ -2496,25 +2539,31 @@ export default function AppV5() {
             </View>
           </View>
 
+          <Text style={styles.goalHint}>
+            Card reviews and lesson answers both count, each once.
+          </Text>
+
+          {/* One clear next step (brief §3): finish, review, learn, strengthen. */}
           <Pressable
             accessibilityRole="button"
-            accessibilityState={{ disabled: !cards.length }}
-            disabled={!cards.length}
-            onPress={startLessonFromDashboard}
-            style={({ pressed }) => [
-              styles.dailyStartButton,
-              pressed && styles.pressed,
-              !cards.length && styles.disabled,
-            ]}
+            onPress={runNext}
+            style={({ pressed }) => [styles.dailyStartButton, pressed && styles.pressed]}
           >
             <Play color="#FFFFFF" fill="#FFFFFF" size={19} strokeWidth={2.5} />
             <View style={styles.dailyStartTextBlock}>
-              <Text style={styles.dailyStartButtonText}>Start a lesson</Text>
+              <Text style={styles.dailyStartButtonText}>{next.title}</Text>
               <Text style={styles.dailyStartButtonSubtext} numberOfLines={1}>
-                {selectedDeck?.name ?? 'Choose a deck'} - guided lesson or quick quiz
+                {next.detail}
               </Text>
             </View>
           </Pressable>
+          {next.kind !== 'start_lesson' && next.kind !== 'resume_lesson' && cards.length ? (
+            <ActionButton
+              icon={BookOpen}
+              label={lessonDoneToday ? 'Another lesson' : "Today's lesson"}
+              onPress={startLessonFromDashboard}
+            />
+          ) : null}
 
           <View style={styles.quickActionRow}>
             <ActionButton
@@ -2784,6 +2833,7 @@ export default function AppV5() {
 
         {showAllCards ? (
           <View style={styles.panel}>
+            <ActionButton icon={Plus} label="Add a card to this deck" onPress={() => changeScreen('add')} />
             {splitProposals.length ? (
               <View style={styles.caughtUpBox}>
                 <Text style={styles.caughtUpTitle}>
@@ -2938,7 +2988,12 @@ export default function AppV5() {
           <Stat value={String(activity.perfectLessons)} label="Perfect" />
         </View>
 
-        <View style={styles.reviewHeading}>
+        <View
+          onLayout={(event) => {
+            reviewSectionY.current = event.nativeEvent.layout.y;
+          }}
+          style={styles.reviewHeading}
+        >
           <View>
             <Text style={styles.sectionLabel}>Quick review</Text>
             <Text style={styles.contextText}>
@@ -2966,7 +3021,8 @@ export default function AppV5() {
             />
             <ChoiceChip
               active={reviewScope === 'weak'}
-              label={`Needs work + learning · all decks (${weakPool.length})`}
+              // Short enough to fit next to "This deck" on a phone.
+              label={`Weak words · all decks (${weakPool.length})`}
               onPress={() => changeReviewScope('weak')}
             />
           </View>
@@ -3624,12 +3680,40 @@ export default function AppV5() {
     );
   }
 
+  function renderProgress() {
+    return (
+      <ScrollView contentContainerStyle={[styles.scrollContent, contentColumn]}>
+        <Header
+          kicker="YOUR PROGRESS"
+          title="Progress"
+          badge={selectedLanguage?.name ?? 'Choose language'}
+        />
+        {selectedLanguage ? (
+          <ProgressScreen
+            cards={languageCards}
+            languageId={selectedLanguage.id}
+            languageName={selectedLanguage.name}
+            practiceByDay={activity.history ?? {}}
+          />
+        ) : null}
+      </ScrollView>
+    );
+  }
+
   function renderAdd() {
     return (
       <ScrollView
         contentContainerStyle={[styles.scrollContent, focusColumn]}
         keyboardShouldPersistTaps="handled"
       >
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => changeScreen('library')}
+          style={({ pressed }) => [styles.backLink, pressed && styles.pressed]}
+        >
+          <ArrowLeft color="#1F5E59" size={18} strokeWidth={2.4} />
+          <Text style={styles.backLinkText}>Back to Today</Text>
+        </Pressable>
         <Header
           kicker="ADD TO LIBRARY"
           title="New card"
@@ -4027,7 +4111,8 @@ export default function AppV5() {
     >
       <StatusBar style="dark" />
       <AppShell
-        activeScreen={screen}
+        // The add-card screen is opened from Today, so Today stays highlighted.
+        activeScreen={screen === 'add' ? 'library' : screen}
         items={NAV_ITEMS}
         layout={layout}
         notice={notice}
@@ -4039,6 +4124,8 @@ export default function AppV5() {
           ? renderLibrary()
           : screen === 'lesson'
             ? renderLesson()
+          : screen === 'progress'
+            ? renderProgress()
           : screen === 'add'
             ? renderAdd()
             : renderAi()}
@@ -4301,6 +4388,9 @@ const styles = StyleSheet.create({
   app: { flex: 1, backgroundColor: '#F6F5F1' },
   scrollContent: { padding: 16, paddingBottom: 30, gap: 16 },
   pressed: { opacity: 0.82, transform: [{ scale: 0.985 }] },
+  goalHint: { color: '#8A4B2C', fontSize: 12, fontWeight: '700' },
+  backLink: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
+  backLinkText: { color: '#1F5E59', fontSize: 15, fontWeight: '800' },
   topBar: {
     alignItems: 'center',
     flexDirection: 'row',
