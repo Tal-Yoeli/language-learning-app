@@ -125,7 +125,7 @@ export default function ProgressScreen({
       <Card>
         <Eyebrow>WHAT YOU CAN DO</Eyebrow>
         <Body muted>
-          An ability counts as achieved once you have done its real-life task on your own — finishing the lesson alone is not enough.
+          An ability counts as achieved once you have shown it on your own — most lesson answers and the closing story (or, in older lessons, the conversation) without help. Finishing the lesson alone is not enough.
         </Body>
         {items.map((item) => {
           const status = STATUS[item.status];
@@ -220,7 +220,7 @@ export default function ProgressScreen({
                   <Text style={local.canDoText}>{entry.canDo}</Text>
                   <Text style={local.meta}>
                     {`${formatDate(entry.completedAt)} · ${entry.itemsIndependent}/${entry.itemsTotal} on your own · ${Math.max(1, Math.round(entry.activeMs / 60_000))} min${
-                      entry.taskOverall === 'achieved' ? ' · task achieved' : ''
+                      entry.taskOverall === 'achieved' ? ' · ending done on your own' : ''
                     }`}
                   </Text>
                 </View>

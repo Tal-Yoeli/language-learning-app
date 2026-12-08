@@ -62,15 +62,26 @@ export function ReadingView({
   onPlay,
   speakingText,
   onDone,
+  story = false,
+  textShown = true,
+  onShowText,
 }: {
   lesson: Lesson;
   input: LessonContent['input'];
   onPlay: (text: string) => void;
   speakingText: string;
   onDone: () => void;
+  /**
+   * Story mode (the lesson's closing stage): a "listen to the whole story"
+   * button, and the text starts hidden so the learner can listen first.
+   */
+  story?: boolean;
+  textShown?: boolean;
+  onShowText?: () => void;
 }) {
   const [shownLines, setShownLines] = useState<number[]>([]);
   const [showAll, setShowAll] = useState(false);
+  const wholeText = input.lines.map((line) => line.text).join(' ');
   const [selected, setSelected] = useState<{ line: number; token: number } | null>(null);
 
   // Glossary first; deck cards as a fallback so known words can be checked too.
@@ -105,20 +116,42 @@ export function ReadingView({
       <Card>
         <Row style={{ justifyContent: 'space-between' }}>
           <View style={{ flex: 1 }}>
-            <Eyebrow>{input.kind === 'dialogue' ? 'DIALOGUE' : 'READING'}</Eyebrow>
+            <Eyebrow>{story ? 'STORY' : input.kind === 'dialogue' ? 'DIALOGUE' : 'READING'}</Eyebrow>
             {input.title ? <Title>{input.title}</Title> : null}
           </View>
-          <Button
-            compact
-            icon={showAll ? EyeOff : Eye}
-            kind="quiet"
-            label={showAll ? 'Hide translations' : 'Translations'}
-            onPress={() => setShowAll((value) => !value)}
-          />
+          {textShown ? (
+            <Button
+              compact
+              icon={showAll ? EyeOff : Eye}
+              kind="quiet"
+              label={showAll ? 'Hide translations' : 'Translations'}
+              onPress={() => setShowAll((value) => !value)}
+            />
+          ) : null}
         </Row>
-        <Body muted>Tap any word for its meaning. Try to understand before revealing a translation.</Body>
 
-        {input.lines.map((line, lineIndex) => {
+        {story ? (
+          <Button
+            icon={Volume2}
+            kind="primary"
+            label={speakingText === wholeText ? 'Preparing the voice…' : 'Listen to the whole story'}
+            loading={speakingText === wholeText}
+            onPress={() => onPlay(wholeText)}
+          />
+        ) : null}
+
+        {!textShown ? (
+          <View style={{ gap: 10 }}>
+            <Body muted>
+              Listen first and try to follow the story by ear. Questions you answer without having seen the text count as listening practice.
+            </Body>
+            <Button icon={Eye} label="Show the text" onPress={() => onShowText?.()} />
+          </View>
+        ) : (
+          <Body muted>Tap any word for its meaning. Try to understand before revealing a translation.</Body>
+        )}
+
+        {(textShown ? input.lines : []).map((line, lineIndex) => {
           const open = showAll || shownLines.includes(lineIndex);
           const tokens = line.text.split(/\s+/).filter(Boolean);
           return (
@@ -204,7 +237,12 @@ export function ReadingView({
           );
         })}
       </Card>
-      <Button icon={ArrowRight} kind="primary" label="I've read it — questions" onPress={onDone} />
+      <Button
+        icon={ArrowRight}
+        kind="primary"
+        label={story ? 'Questions about the story' : "I've read it — questions"}
+        onPress={onDone}
+      />
     </View>
   );
 }
@@ -297,7 +335,8 @@ export function TaskView({
   onFeedback: (feedback: TaskFeedback) => void;
   onDone: () => void;
 }) {
-  const task = lesson.content!.task;
+  // Rendered only for lessons that still have a conversation task.
+  const task = lesson.content!.task!;
   const chat = progress.chat;
   // A submitted text survives an interruption, so it can be resubmitted.
   const [draft, setDraft] = useState(() =>

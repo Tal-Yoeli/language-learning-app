@@ -105,8 +105,10 @@ export async function evaluateAnswerOnline({
   };
 }
 
+/** Only lessons saved before stories replaced the role-play have a task. */
 function taskContext(lesson: Lesson, chat: ChatTurn[]) {
-  const task = lesson.content!.task;
+  const task = lesson.content?.task;
+  if (!task) throw new Error('This lesson has no conversation task.');
   return {
     learningLanguage: lesson.languageName,
     motherTongue: lesson.motherTongue,
@@ -153,7 +155,7 @@ export async function getTaskFeedback(
     80_000,
   );
   const overall = text(data?.overall);
-  const criteria = lesson.content?.task.successCriteria ?? [];
+  const criteria = lesson.content?.task?.successCriteria ?? [];
   const met = Array.isArray(data?.criteriaMet) ? data.criteriaMet : [];
 
   return {

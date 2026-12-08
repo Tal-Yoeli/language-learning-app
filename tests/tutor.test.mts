@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   addActiveTime,
+  storyOverall,
   buildHistoryEntry,
   collectErrors,
   MAX_ACTIVE_GAP_MS,
@@ -930,4 +931,77 @@ test('keys without a position code are inferred from the English character', () 
   assert.equal(mapPhysicalKey(greek, map, keyEvent('', ':'), isGreek)?.kind, 'diaeresis');
   assert.equal((mapPhysicalKey(greek, map, keyEvent('', 'a'), isGreek) as { value: string }).value, 'α');
   assert.equal(mapPhysicalKey(greek, map, keyEvent('', '7'), isGreek), null);
+});
+
+// ---------------------------------------------- closing story (phase 4)
+
+const storyLines = [
+  { text: 'Η Άννα πήγε στο καφέ.', translation: 'אנה הלכה לבית הקפה.' },
+  { text: 'Θα ήθελε έναν καφέ.', translation: 'היא רצתה קפה.' },
+  { text: 'Ο σερβιτόρος ήταν φίλος της.', translation: 'המלצר היה חבר שלה.' },
+  { text: 'Μίλησαν για τη θάλασσα.', translation: 'הם דיברו על הים.' },
+  { text: 'Μετά ήπιε νερό.', translation: 'אחר כך היא שתתה מים.' },
+];
+const storyRaw = (overrides: Record<string, unknown> = {}) => ({
+  title: 'Στο καφέ',
+  lines: storyLines,
+  glossary: [
+    { form: 'σερβιτόρος', lemma: 'σερβιτόρος', translation: 'מלצר', note: '' },
+    { form: 'αεροπλάνο', lemma: 'αεροπλάνο', translation: 'מטוס', note: 'not in the story' },
+  ],
+  questions: [
+    { prompt: 'Πού πήγε η Άννα;', options: ['Στο καφέ', 'Στη θάλασσα', 'Στο σπίτι', 'Στο σχολείο'], answer: 'Στο καφέ', explanation: 'כתוב בשורה הראשונה.' },
+    { prompt: 'Broken', options: ['α'], answer: 'β', explanation: '' },
+  ],
+  ...overrides,
+});
+const withStory = (story: unknown) => {
+  const { task: _task, ...rest } = rawLesson() as Record<string, unknown>;
+  return { ...rest, story };
+};
+
+test('a lesson ending with a story is valid without a task', () => {
+  const result = validateLessonContent(withStory(storyRaw()), []);
+  assert.ok(result.content);
+  assert.equal(result.content.task, undefined);
+  const story = result.content.story!;
+  assert.equal(story.kind, 'story');
+  assert.equal(story.lines.length, 5);
+  assert.deepEqual(story.glossary.map((entry) => entry.form), ['σερβιτόρος'], 'glosses only for words in the story');
+  assert.equal(story.questions.length, 1, 'the broken question is dropped');
+  assert.equal(story.questions[0].id, 'story-question-1');
+});
+
+test('a story that is too short or has no usable question does not count', () => {
+  assert.equal(validateLessonContent(withStory(storyRaw({ lines: storyLines.slice(0, 2) })), []).content, null);
+  assert.equal(validateLessonContent(withStory(storyRaw({ questions: [] })), []).content, null);
+});
+
+test('a story is cut to fit the voice limit, never past it', () => {
+  const long = Array.from({ length: 30 }, (_, i) => ({ text: `Πρόταση νούμερο ${i} για την ιστορία μας σήμερα.`, translation: '' }));
+  const story = validateLessonContent(withStory(storyRaw({ lines: long })), []).content!.story!;
+  const chars = story.lines.reduce((sum, line) => sum + line.text.length + 1, 0);
+  assert.ok(chars <= 1101, `${chars} characters`);
+  assert.ok(story.lines.length <= 14);
+});
+
+test('story guidance in the wrong language is removed like any other', () => {
+  const raw = withStory(
+    storyRaw({
+      questions: [
+        { prompt: 'Πού πήγε η Άννα;', options: ['Στο καφέ', 'Στη θάλασσα', 'Στο σπίτι'], answer: 'Στο καφέ', explanation: 'Η Άννα πήγε στο καφέ, το λέει η πρώτη πρόταση.' },
+      ],
+    }),
+  );
+  const story = validateLessonContent(raw, [], { motherTongue: 'Hebrew', learningLanguage: 'Greek' }).content!.story!;
+  assert.equal(story.questions[0].explanation, '');
+  assert.equal(story.lines[0].translation, 'אנה הלכה לבית הקפה.');
+});
+
+test('the story result: all right on one’s own = achieved, half = partly', () => {
+  const story = (overrides: Record<string, unknown>) => attempt({ stage: 'task', ...overrides });
+  assert.equal(storyOverall([story({}), story({}), story({})]), 'achieved');
+  assert.equal(storyOverall([story({}), story({ tries: 2 }), story({ accepted: false })]), 'partly');
+  assert.equal(storyOverall([story({ accepted: false }), story({ accepted: false }), story({})]), 'not_yet');
+  assert.equal(storyOverall([attempt({ stage: 'practice' })]), 'skipped');
 });

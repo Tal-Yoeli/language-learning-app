@@ -71,13 +71,22 @@ const lessonSchema = objectSchema({
     examples: arrayOf(objectSchema({ text: STRING, translation: STRING })),
   }),
   practice: arrayOf(exerciseSchema),
-  task: objectSchema({
-    kind: oneOf(['roleplay', 'writing']),
-    instructions: STRING,
-    aiRole: STRING,
-    opener: STRING,
-    openerTranslation: STRING,
-    successCriteria: STRINGS,
+  // The closing stage is a short story to listen to and read (it replaced the
+  // AI role-play, which did not work well as a lesson ending).
+  story: objectSchema({
+    title: STRING,
+    lines: arrayOf(objectSchema({ text: STRING, translation: STRING })),
+    glossary: arrayOf(
+      objectSchema({ form: STRING, lemma: STRING, translation: STRING, note: STRING }),
+    ),
+    questions: arrayOf(
+      objectSchema({
+        prompt: STRING,
+        options: STRINGS,
+        answer: STRING,
+        explanation: STRING,
+      }),
+    ),
   }),
   newWords: arrayOf(
     objectSchema({
@@ -118,9 +127,9 @@ function system(learning: string, mother: string, level: string, count: number) 
     'Multiple choice: put the correct option in a random position, not always first; distractors must be plausible for a learner at this level.',
     `For every exercise: instruction (short, in ${mother}); hint as described above; explanation of why the answer is right; translation = ${mother} meaning of the complete correct sentence; grammarId from the plan or empty; targetWord = the target word practised or empty. Unused fields are empty strings or empty arrays.`,
     '',
-    `task: the real-life task from the plan. instructions tell the learner in ${mother} what to do (2-3 sentences). For roleplay: aiRole = who the tutor plays, opener = the tutor's first line in ${learning} that starts the conversation, openerTranslation its translation. For writing: aiRole = "a friendly teacher", opener and openerTranslation empty. successCriteria = 2-3 short, observable criteria in ${mother} (e.g. "used the past tense at least 3 times").`,
+    `story: a short, engaging story connected to the lesson goal and its situation (a different episode from the reading text, e.g. what happened next or to someone else), meant to be listened to and read. 8-12 short sentences, one per line, at or slightly below the level, AT MOST 900 characters in total, using the target words and the lesson grammar point naturally; a title; a natural ${mother} translation for each line; a glossary entry for every content word with form EXACTLY as in the story; and exactly 3 comprehension multiple-choice questions in ${learning} about the story (4 options, answer copied exactly from the options, correct option in a random position), each with a short explanation in ${mother}.`,
     '',
-    'newWords: 2-4 useful words or expressions that appear in the text but are not target or known words, with an example sentence and its translation.',
+    'newWords: 2-4 useful words or expressions that appear in the reading text or the story but are not target or known words, with an example sentence and its translation.',
   ].join('\n');
 }
 

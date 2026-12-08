@@ -3,4 +3,4 @@
  * version a device (or the deployed website) is actually running. Bump it
  * with every change to the tutor.
  */
-export const TUTOR_BUILD = 'Lessons 2026-12-04 · phase 3';
+export const TUTOR_BUILD = 'Lessons 2026-12-08 · phase 4 · stories';

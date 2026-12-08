@@ -67,7 +67,8 @@ export function skillFor(item: RunnerItem, stage: StageId): Skill {
 export function strandFor(stage: StageId): Strand {
   if (stage === 'warmup' || stage === 'summary') return 'fluency';
   if (stage === 'input') return 'input';
-  if (stage === 'task') return 'output';
+  // The closing stage is now a story to listen to and read: input.
+  if (stage === 'task') return 'input';
   return 'language';
 }
 
@@ -86,6 +87,7 @@ export default function ExerciseRunner({
   onDone,
   onPlay,
   promptLabel,
+  skill,
 }: {
   item: RunnerItem;
   stage: StageId;
@@ -94,6 +96,8 @@ export default function ExerciseRunner({
   onDone: (attempt: Attempt) => void;
   onPlay?: (text: string) => void;
   promptLabel?: string;
+  /** Overrides the skill this item is evidence for (story questions). */
+  skill?: Skill;
 }) {
   const [response, setResponse] = useState('');
   const [tiles, setTiles] = useState<number[]>([]);
@@ -151,7 +155,9 @@ export default function ExerciseRunner({
         : item.options;
     // Comprehension questions and practice items rotate separately, each from
     // its own lesson-specific starting slot.
-    const series = item.id.startsWith('question') ? 'questions' : 'practice';
+    // Each kind of item (reading questions, practice, story questions) rotates
+    // on its own: the id without its number.
+    const series = item.id.replace(/-\d+$/, '');
     return arrangeOptions(base, item.answer, `${lesson.id}|${series}`, itemNumber(item.id));
   }, [isChoice, item, lesson.id, lesson.targetWords, lesson.content]);
 
@@ -274,7 +280,7 @@ export default function ExerciseRunner({
       itemId: item.id,
       stage,
       exerciseType: item.type,
-      skill: skillFor(item, stage),
+      skill: skill ?? skillFor(item, stage),
       strand: strandFor(stage),
       response: isOrder ? builtSentence : response.trim(),
       accepted: !revealed && (isAccepted(final.verdict) || overridden),

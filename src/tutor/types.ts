@@ -41,7 +41,9 @@ export const STAGES: Array<{
   { id: 'input', label: 'Read', minutes: 3, strand: 'input' },
   { id: 'focus', label: 'Focus', minutes: 4, strand: 'language' },
   { id: 'practice', label: 'Practice', minutes: 4, strand: 'language' },
-  { id: 'task', label: 'Real task', minutes: 5, strand: 'output' },
+  // The id stays 'task' so lessons saved mid-way keep their place; the stage
+  // is now a story to listen to and read (meaning-focused input).
+  { id: 'task', label: 'Story', minutes: 5, strand: 'input' },
   { id: 'summary', label: 'Summary', minutes: 2, strand: 'fluency' },
 ];
 
@@ -215,7 +217,13 @@ export type LessonContent = {
   input: LessonInput;
   focus: LessonFocus;
   practice: Exercise[];
-  task: LessonTask;
+  /**
+   * Legacy closing stage (AI role-play or writing task). Lessons generated
+   * before stories have it; new lessons have `story` instead.
+   */
+  task?: LessonTask;
+  /** Closing stage: a short story to listen to, read and answer questions on. */
+  story?: LessonInput;
   newWords: NewWord[];
   /** Share of target words that appear in the reading text (0..1). */
   targetCoverage: number;
@@ -340,6 +348,11 @@ export type LessonProgress = {
   chat: ChatTurn[];
   taskFeedback: TaskFeedback | null;
   completedAt: string;
+  /**
+   * Whether the story's text was shown before its questions. Questions
+   * answered by ear count as listening, otherwise as reading.
+   */
+  storyTextShown?: boolean;
 };
 
 /** Persistent record of a finished lesson; the basis for later adaptivity. */

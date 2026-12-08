@@ -10,8 +10,8 @@ in the Phase 0 conversation on 2026-11-30; its requirements are summarised in
 | 0 — Project analysis | **Done** (2026-11-30) | — |
 | 1 — Lesson engine MVP | **Implemented and deployed** (2026-11-30); awaiting your test | ☑ (started 2026-11-30) |
 | 2 — Learner model & adaptivity | **Done** (2026-12-02/03; merged in PRs #4, #5). Migration still to apply | ☑ (started 2026-12-02) |
-| 3 — Progress tab & navigation | **Implemented** (2026-12-04) — awaiting your test | ☑ (started 2026-12-04) |
-| 4 — Audio & AI tutor | Not started | ☐ |
+| 3 — Progress tab & navigation | **Done** (2026-12-04; merged in PR #6) | ☑ (started 2026-12-04) |
+| 4 — Audio & AI tutor | **In progress** (2026-12-08): story stage done; dictation, speaking and AI chat to come | ☑ (started 2026-12-08) |
 | 5 — Curriculum & personalisation | Not started | ☐ |
 | 6 — Multi-user readiness | Not started | ☐ |
 
@@ -682,9 +682,64 @@ Tests: 157/157 (keyboards for every language, physical-key mapping incl. missing
 - The can-do map shows the curriculum's goals (A1–B1); B2+ comes with Phase 5.
 - No placement test yet; the working level is still self-declared (Phase 5).
 
+## 11. Phase 4 — part 1: the lesson ends with a story (2026-12-08)
+
+User feedback: the AI role-play at the end of a lesson did not work well. It
+was replaced by a short story connected to the lesson.
+
+### What changed
+
+- The generator writes a **story** instead of a task: 8–12 short sentences
+  (≤ 900 characters, so the whole story can be voiced in one go), a different
+  episode from the reading text, using the lesson's target words and grammar,
+  with line translations, a glossary and 3 comprehension questions.
+- Stage 5 ("Story"): a "Listen to the whole story" button, per-line listening,
+  tap-a-word glosses, hidden line translations. The text starts hidden so the
+  learner can **listen first**; questions answered without having shown the
+  text are recorded as **listening** evidence (the Listening skill was always
+  "not assessed" before), otherwise as reading. Progress remembers whether the
+  text was shown. "Listen to the story again" stays available during the
+  questions.
+- Answer positions rotate per item series (reading questions, practice, story
+  questions).
+- The lesson's closing result (`taskOverall`) now comes from the story
+  questions: all right on one's own = achieved, at least half right = partly.
+  The can-do map and its texts were updated accordingly.
+- Lessons generated before the change keep their conversation task: `task` is
+  now optional and the old stage still runs for them. The validator accepts a
+  lesson with either a story or a task.
+
+### Files
+
+`supabase/functions/generate-lesson/index.ts` (story schema and prompt),
+`src/tutor/types.ts`, `validator.ts`, `assessment.ts` (`storyOverall`),
+`api.ts`, `progress.ts`, `ui/LessonFlow.tsx`, `ui/Stages.tsx` (story mode of the
+reading view), `ui/ExerciseRunner.tsx`, `ui/TutorLessonScreen.tsx`,
+`ui/ProgressScreen.tsx`, `version.ts`, `tests/tutor.test.mts`.
+
+### Tests
+
+171/171 (5 new: story validation, too-short/no-question stories rejected, the
+voice-length cap, mother-tongue guard on story guidance, story result). Typecheck
+and Edge Function typecheck pass. Web build checked with an injected story
+lesson: listen-first flow, "by ear" questions recorded as listening, show text,
+tap-to-gloss.
+
+### Deployment order (important)
+
+Merge the app **before** redeploying `generate-lesson`. An app from before this
+change cannot open a lesson that has a story and no task, so the new function
+must not reach an old app.
+
+### Still to do in Phase 4
+
+Dictation, listening exercises in practice, speaking practice with
+speech-to-text (with honest limits on pronunciation feedback), a free AI tutor
+chat in the AI tab, and the TTS model check flagged in the July audit.
+
 ---
 
-## 11. Change history
+## 12. Change history
 
 | Date | Phase | Change |
 | --- | --- | --- |
@@ -695,3 +750,4 @@ Tests: 157/157 (keyboards for every language, physical-key mapping incl. missing
 | 2026-12-02 | 2 | Learner model, difficulty controller, adaptive planner, learner profile, lesson-data sync (additive migration), 142/142 tests. |
 | 2026-12-03 | 2 | Feedback round 3: keyboards for 11 languages with computer-key mapping, supported-language picker, cloze as word choice, rotating answer position, cross-deck weak-word review, splitting multi-form cards. |
 | 2026-12-04 | 3 | Progress tab (can-do map, skills, grammar, words, trends, mistakes, history), add-card kept via Today and deck list, Today next step, 166/166 tests. Tag `phase-2-final` before starting. |
+| 2026-12-08 | 4 | Lesson ends with a story to listen to and read, with comprehension questions (replaces the role-play); listening evidence. Tag `phase-3-final` before starting. |

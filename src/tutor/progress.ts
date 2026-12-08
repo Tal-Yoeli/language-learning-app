@@ -102,17 +102,17 @@ export function canDoMap({
           reason: `“${weak.label}” has become hard again.`,
         };
       }
-      return { ...base, status: 'achieved', reason: 'Shown on your own in the real-life task.' };
+      return { ...base, status: 'achieved', reason: 'Shown on your own: the lesson and its closing story.' };
     }
 
     if (entries.some((entry) => entry.taskOverall === 'achieved' || entry.taskOverall === 'partly')) {
       return {
         ...base,
         status: 'practicing',
-        reason: 'The task went partly or with help — one more independent try.',
+        reason: 'Partly, or with help — one more lesson on your own.',
       };
     }
-    return { ...base, status: 'learning', reason: 'Lessons done; the real-life task is still ahead.' };
+    return { ...base, status: 'learning', reason: 'Lessons done; not yet shown on your own.' };
   });
 }
 

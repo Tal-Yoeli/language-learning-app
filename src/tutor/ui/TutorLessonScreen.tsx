@@ -258,7 +258,7 @@ export default function TutorLessonScreen({
             ))}
           </Row>
           <Body muted>
-            {`~20 min · uses words from “${deckName}” · ${goal.taskKind === 'roleplay' ? 'ends with a conversation' : 'ends with a short text you write'}`}
+            {`~20 min · uses words from “${deckName}” · ends with a short story to listen to`}
           </Body>
 
           <Button
@@ -365,7 +365,7 @@ export default function TutorLessonScreen({
                     {entry.status === 'abandoned'
                       ? `${formatDate(entry.completedAt)} · stopped early`
                       : `${formatDate(entry.completedAt)} · ${entry.itemsIndependent}/${entry.itemsTotal} on your own${
-                          entry.taskOverall === 'achieved' ? ' · task achieved' : ''
+                          entry.taskOverall === 'achieved' ? ' · ending done on your own' : ''
                         }`}
                   </Text>
                 </View>

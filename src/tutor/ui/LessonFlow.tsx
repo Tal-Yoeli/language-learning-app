@@ -1,6 +1,7 @@
 import Pause from 'lucide-react-native/icons/pause';
 import RotateCcw from 'lucide-react-native/icons/rotate-ccw';
 import SkipForward from 'lucide-react-native/icons/skip-forward';
+import Volume2 from 'lucide-react-native/icons/volume-2';
 import { useCallback, useEffect, useRef } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
@@ -173,7 +174,7 @@ export default function LessonFlow({
           <Eyebrow>TODAY'S GOAL</Eyebrow>
           <Title>{lesson.objective}</Title>
           <Body muted>
-            About 20 minutes: warm-up, reading, language focus, practice, a real-life task and a summary.
+            About 20 minutes: warm-up, reading, language focus, practice, a short story to listen to and a summary.
           </Body>
         </Card>
       ) : null}
@@ -199,6 +200,7 @@ export default function LessonFlow({
           setTaskFeedback={setTaskFeedback}
           onComplete={onComplete}
           startQuestions={() => save((current) => ({ ...current, itemIndex: 1 }))}
+          showStoryText={() => save((current) => ({ ...current, storyTextShown: true }))}
         />
       )}
 
@@ -228,8 +230,10 @@ function StageBody({
   setTaskFeedback,
   onComplete,
   startQuestions,
+  showStoryText,
 }: {
   startQuestions: () => void;
+  showStoryText: () => void;
   lesson: Lesson;
   progress: LessonProgress;
   online: boolean;
@@ -340,7 +344,55 @@ function StageBody({
     );
   }
 
+  if (stageId === 'task' && content.story) {
+    const story = content.story;
+    const textShown = Boolean(progress.storyTextShown);
+    if (progress.itemIndex === 0) {
+      return (
+        <ReadingView
+          input={story}
+          lesson={lesson}
+          onDone={startQuestions}
+          onPlay={onPlay}
+          onShowText={showStoryText}
+          speakingText={speakingText}
+          story
+          textShown={textShown}
+        />
+      );
+    }
+    const question = story.questions[progress.itemIndex - 1];
+    if (!question) return null;
+    return (
+      <>
+        <ItemCounter
+          index={progress.itemIndex - 1}
+          total={story.questions.length}
+          label={textShown ? 'Story questions' : 'Story questions · by ear'}
+        />
+        <ExerciseRunner
+          item={question}
+          lesson={lesson}
+          online={online}
+          onDone={(attempt) => recordAttempt(attempt, story.questions.length + 1, 5)}
+          promptLabel="About the story"
+          // Answered without having seen the text = listening comprehension.
+          skill={textShown ? 'reading' : 'listening'}
+          stage="task"
+        />
+        <Button
+          compact
+          icon={Volume2}
+          kind="quiet"
+          label="Listen to the story again"
+          onPress={() => onPlay(story.lines.map((line) => line.text).join(' '))}
+        />
+      </>
+    );
+  }
+
   if (stageId === 'task') {
+    // Lessons generated before stories still end with their conversation.
     return (
       <TaskView
         lesson={lesson}
@@ -407,7 +459,7 @@ function GeneratingCard({
         <Title>Writing your lesson…</Title>
       </Row>
       <Body muted>
-        The tutor is preparing a text, exercises and a task around today’s goal and your words. This usually takes under a minute.
+        The tutor is preparing a text, exercises and a short story around today’s goal and your words. This usually takes under a minute.
       </Body>
     </Card>
   );
