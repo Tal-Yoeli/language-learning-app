@@ -181,12 +181,25 @@ export function buildHistoryEntry(
     itemsIndependent: score.independent,
     hintsUsed: score.hintsUsed,
     skippedStages: progress.skippedStages,
-    taskOverall: progress.taskFeedback?.overall ?? 'skipped',
+    taskOverall: progress.taskFeedback?.overall ?? storyOverall(progress.attempts),
     errors: collectErrors(progress),
     rating,
     evidence: collectEvidence(lesson, progress),
     focusGrammarId: lesson.focusGrammarId ?? '',
   };
+}
+
+/**
+ * The result of the closing stage when it is a story (lessons made after the
+ * role-play was replaced): all questions right on one's own = achieved, at
+ * least half answered correctly = partly. No story questions = skipped.
+ */
+export function storyOverall(attempts: Attempt[]): LessonHistoryEntry['taskOverall'] {
+  const story = attempts.filter((attempt) => attempt.stage === 'task');
+  if (!story.length) return 'skipped';
+  if (story.every(isIndependent)) return 'achieved';
+  const accepted = story.filter((attempt) => attempt.accepted).length;
+  return accepted / story.length >= 0.5 ? 'partly' : 'not_yet';
 }
 
 export function attemptScore(attempt: Attempt) {
@@ -229,7 +242,7 @@ export function collectEvidence(
   if (task && content) {
     const at = progress.updatedAt;
     items.push({
-      skill: content.task.kind === 'writing' ? 'writing' : 'fluency',
+      skill: content.task?.kind === 'writing' ? 'writing' : 'fluency',
       grammarId: '',
       word: '',
       knowledge: '',

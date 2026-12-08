@@ -6,6 +6,7 @@ import {
   type Exercise,
   type ExerciseType,
   type GlossEntry,
+  type LessonInput,
   type LessonContent,
   type LessonTask,
   type NewWord,
@@ -34,6 +35,11 @@ export const LIMITS = {
   maxGlossary: 80,
   maxNewWords: 6,
   maxCriteria: 4,
+  minStoryLines: 4,
+  maxStoryLines: 14,
+  /** Kept under the voice function's 1,200-character limit with margin. */
+  maxStoryChars: 1100,
+  maxStoryQuestions: 4,
 };
 
 export const BLANK = '___';
@@ -300,19 +306,36 @@ function enforceMotherTongue(
       })),
     },
     practice: content.practice.map(exercise),
-    task: {
-      ...content.task,
-      instructions: native(content.task.instructions),
-      openerTranslation: native(content.task.openerTranslation),
-      successCriteria: content.task.successCriteria.map(native).filter(Boolean),
-    },
+    task: content.task
+      ? {
+          ...content.task,
+          instructions: native(content.task.instructions),
+          openerTranslation: native(content.task.openerTranslation),
+          successCriteria: content.task.successCriteria.map(native).filter(Boolean),
+        }
+      : undefined,
+    story: content.story
+      ? {
+          ...content.story,
+          lines: content.story.lines.map((line) => ({ ...line, translation: native(line.translation) })),
+          glossary: content.story.glossary
+            .map((entry) => ({ ...entry, translation: native(entry.translation), note: native(entry.note) }))
+            .filter((entry) => entry.translation),
+          questions: content.story.questions.map((question) => ({
+            ...question,
+            explanation: native(question.explanation),
+            hint: native(question.hint),
+          })),
+        }
+      : undefined,
     newWords: content.newWords.filter((word) => native(word.translation)),
   };
 
   if (blanked) issues.push(`${blanked} field(s) were not in ${motherTongue} and were removed`);
-  const fatal = !localized.focus.explanation || !localized.task.instructions;
+  const hasClosing = Boolean(localized.story) || Boolean(localized.task?.instructions);
+  const fatal = !localized.focus.explanation || !hasClosing;
   if (!localized.focus.explanation) issues.push(`grammar explanation was not in ${motherTongue}`);
-  if (!localized.task.instructions) issues.push(`task instructions were not in ${motherTongue}`);
+  if (!hasClosing) issues.push(`task instructions were not in ${motherTongue}`);
 
   return {
     objective: native(result.objective),
@@ -413,14 +436,15 @@ function buildLessonContent(
     issues.push('too few usable practice exercises');
   }
   if (!explanation) issues.push('missing grammar explanation');
-  if (!lessonTask.instructions) issues.push('missing real-life task');
+  const story = source.story === undefined ? null : parseStory(source.story, issues);
+  if (!story && !lessonTask.instructions) issues.push('missing story');
 
   const fatal =
     lines.length < LIMITS.minLines ||
     questions.length < LIMITS.minQuestions ||
     practice.length < LIMITS.minPractice ||
     !explanation ||
-    !lessonTask.instructions;
+    (!story && !lessonTask.instructions);
 
   const coverage = targetCoverage(fullText, targets);
   if (coverage < 0.3) {
@@ -464,11 +488,67 @@ function buildLessonContent(
               .slice(0, 6),
           },
           practice,
-          task: lessonTask,
+          ...(story ? { story } : {}),
+          ...(lessonTask.instructions ? { task: lessonTask } : {}),
           newWords,
           targetCoverage: coverage,
         },
   };
+}
+
+/**
+ * The closing story: short enough to be read aloud in one go (the voice
+ * function's limit), with glosses for words that really occur in it and up to
+ * four comprehension questions. Returns null when too little of it is usable.
+ */
+function parseStory(raw: unknown, issues: string[]): LessonInput | null {
+  const source = obj(raw);
+  let total = 0;
+  const lines: DialogueLine[] = [];
+  for (const line of arr(source.lines)) {
+    const item = obj(line);
+    const text = str(item.text, LIMITS.maxLineChars);
+    if (!text) continue;
+    if (total + text.length > LIMITS.maxStoryChars || lines.length >= LIMITS.maxStoryLines) break;
+    total += text.length + 1;
+    lines.push({ speaker: '', text, translation: str(item.translation, LIMITS.maxLineChars) });
+  }
+  if (lines.length < LIMITS.minStoryLines) {
+    issues.push('story is too short');
+    return null;
+  }
+
+  const storyText = ` ${normalizeAnswer(lines.map((line) => line.text).join(' '))} `;
+  const glossary: GlossEntry[] = arr(source.glossary)
+    .map((entry) => {
+      const item = obj(entry);
+      return {
+        form: str(item.form, 80),
+        lemma: str(item.lemma, 80),
+        translation: str(item.translation, 160),
+        note: str(item.note, 200),
+      };
+    })
+    .filter(
+      (entry) =>
+        entry.form &&
+        entry.translation &&
+        storyText.includes(` ${normalizeAnswer(entry.form)} `),
+    )
+    .slice(0, LIMITS.maxGlossary);
+
+  const questions = collect(
+    arr(source.questions).slice(0, LIMITS.maxStoryQuestions),
+    'story-question',
+    'multiple_choice',
+    issues,
+  );
+  if (!questions.length) {
+    issues.push('story has no usable questions');
+    return null;
+  }
+
+  return { kind: 'story', title: str(source.title, 120), lines, glossary, questions };
 }
 
 function collect(
