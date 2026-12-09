@@ -48,7 +48,8 @@
           "cameraPermission": "Allow FirstCodexProject to take text photos for flashcards.",
           "microphonePermission": false
         }
-      ]
+      ],
+      "expo-asset"
     ]
   }
 }
