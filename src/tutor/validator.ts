@@ -116,6 +116,58 @@ export function clozeOptions(
   return [exercise.answer, ...pick(candidates).slice(0, 3)];
 }
 
+function words(text: string) {
+  return normalizeAnswer(text).split(' ').filter(Boolean);
+}
+
+/** Words of `a` left over after removing those also in `b` (as multisets). */
+function leftover(a: string[], b: string[]) {
+  const rest = [...b];
+  return a.filter((word) => {
+    const index = rest.indexOf(word);
+    if (index < 0) return true;
+    rest.splice(index, 1);
+    return false;
+  });
+}
+
+function sameStem(a: string, b: string) {
+  let shared = 0;
+  while (shared < a.length && shared < b.length && a[shared] === b[shared]) shared += 1;
+  return shared >= Math.max(1, Math.min(3, Math.min(a.length, b.length) - 1));
+}
+
+/**
+ * Whether a "wrong" sentence is a realistic learner mistake in the right one:
+ * at most two words in a wrong form (each sharing a stem with a correct word:
+ * ένας/έναν, καφές/καφέ), plus at most one missing or extra short word such
+ * as an article. Word-order mistakes (no changed words) also count.
+ */
+export function isRealisticMistake(wrong: string, right: string) {
+  const wrongWords = words(wrong);
+  const rightWords = words(right);
+  const onlyWrong = leftover(wrongWords, rightWords);
+  const onlyRight = leftover(rightWords, wrongWords);
+  if (!onlyWrong.length && !onlyRight.length) return wrongWords.join(' ') !== rightWords.join(' ');
+
+  const unmatchedRight = [...onlyRight];
+  let forms = 0;
+  let extras = 0;
+  for (const word of onlyWrong) {
+    const match = unmatchedRight.findIndex((candidate) => sameStem(word, candidate));
+    if (match >= 0) {
+      unmatchedRight.splice(match, 1);
+      forms += 1;
+    } else if (word.length <= 3) {
+      extras += 1;
+    } else {
+      return false;
+    }
+  }
+  const missing = unmatchedRight.length;
+  return forms <= 2 && extras + missing <= 1;
+}
+
 export function scrambleTokens(tokens: string[]) {
   if (tokens.length < 2) return tokens.slice();
   const rotated = [...tokens.slice(1), tokens[0]];
@@ -215,7 +267,23 @@ export function validateExercise(
       if (normalizeAnswer(exercise.prompt) === normalizeAnswer(exercise.answer)) {
         return 'the "wrong" sentence equals the correction';
       }
-      return { ...exercise, options: [] };
+      // The mistake must be a wrong *form* of the right words (ένας καφές for
+      // έναν καφέ), not a different sentence ("πιος" for "από εδώ").
+      if (!isRealisticMistake(exercise.prompt, exercise.answer)) {
+        return 'the mistake is not a wrong form of the correct words';
+      }
+      // Answered by choosing the corrected sentence. First occurrence wins so
+      // the answer keeps its exact spelling; too few options -> typed answer.
+      const seen = new Set<string>();
+      const options = [exercise.answer, ...exercise.options]
+        .filter((option) => {
+          const key = normalizeAnswer(option);
+          if (!key || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .slice(0, 5);
+      return { ...exercise, options: options.length >= 3 ? options : [] };
     }
   }
 }

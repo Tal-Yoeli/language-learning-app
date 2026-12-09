@@ -75,7 +75,25 @@ import { useCloudSync } from './lib/useCloudSync';
 import AppShell, { type NavItem } from './ui/AppShell';
 import ConfirmDialog, { type ConfirmRequest } from './ui/ConfirmDialog';
 import GoalCelebration, { type GoalSummary } from './ui/GoalCelebration';
+import LevelLibrary, { levelTitle, type OrganizeState } from './ui/LevelLibrary';
 import MasteryRing from './ui/MasteryRing';
+import {
+  CEFR_LEVELS,
+  DECK_SIZE,
+  LEVEL_THEMES,
+  captureLayout,
+  decksByLevel,
+  isCefrLevel,
+  levelOf,
+  planReorganization,
+  restoreLayout,
+  summarizePlan,
+  type CardAssignment,
+  type CefrLevel,
+  type DeckLayout,
+  type LevelKey,
+  type PlannedDeck,
+} from './lib/deckLevels';
 import PracticeCalendar from './ui/PracticeCalendar';
 import SyncChoiceDialog from './ui/SyncChoiceDialog';
 import { columnStyle, useResponsiveLayout } from './ui/useResponsiveLayout';
@@ -100,6 +118,7 @@ import {
   synthesizeSpeech,
   type GeneratedFlashcard,
   type PronunciationFeedback,
+  organizeCards,
 } from './lib/aiFunctions';
 import {
   applyReviewResult,
@@ -180,7 +199,18 @@ type Flashcard = {
 type Deck = {
   id: string;
   name: string;
+  /** CEFR level the deck belongs to; decks made before levels have none. */
+  level?: CefrLevel;
   cards: Flashcard[];
+};
+
+/** Saved before "Organize into levels" so it can be undone. */
+type LevelBackup = {
+  languageId: string;
+  savedAt: string;
+  layout: DeckLayout;
+  /** Full copy of the decks as they were, kept only as a safety net. */
+  decks: Deck[];
 };
 
 type LanguageFolder = {
@@ -199,6 +229,9 @@ type LibraryState = {
 };
 
 const LIBRARY_STORAGE_KEY = 'language-learning/library/v5';
+const LEVEL_BACKUP_STORAGE_KEY = 'language-learning/library/before-levels/v1';
+/** Cards per organize-cards request (the function accepts up to 80). */
+const ORGANIZE_BATCH = 60;
 const ACTIVITY_STORAGE_KEY = 'language-learning/activity/v1';
 const REVIEW_DIRECTION_STORAGE_KEY = 'language-learning/review-direction/v1';
 const V4_LIBRARY_STORAGE_KEY = 'language-learning/library/v4';
@@ -550,6 +583,16 @@ export default function AppV5() {
     'to-native' | 'to-learning'
   >('to-native');
   const [newDeckName, setNewDeckName] = useState('');
+  // Library by level: which level is open (null = the level overview).
+  const [openLevel, setOpenLevel] = useState<LevelKey | null>(null);
+  const [organizeBusy, setOrganizeBusy] = useState(false);
+  const [organizeProgress, setOrganizeProgress] = useState('');
+  const [organizePlan, setOrganizePlan] = useState<{
+    languageId: string;
+    decks: PlannedDeck<Flashcard>[];
+    sorted: number;
+  } | null>(null);
+  const [levelBackup, setLevelBackup] = useState<LevelBackup | null>(null);
   const [deckGoal, setDeckGoal] = useState('');
   const [deckGoalLoading, setDeckGoalLoading] = useState(false);
   const [newTerm, setNewTerm] = useState('');
@@ -640,6 +683,18 @@ export default function AppV5() {
 
   const selectedLanguage = getSelectedLanguage(library);
   const selectedDeck = getSelectedDeck(library);
+  const organizeState: OrganizeState = useMemo(
+    () => ({
+      busy: organizeBusy,
+      progress: organizeProgress,
+      preview:
+        organizePlan && organizePlan.languageId === selectedLanguage?.id
+          ? summarizePlan(organizePlan.decks)
+          : null,
+      canUndo: Boolean(levelBackup && levelBackup.languageId === selectedLanguage?.id),
+    }),
+    [organizeBusy, organizeProgress, organizePlan, levelBackup, selectedLanguage?.id],
+  );
   const cards = selectedDeck?.cards ?? [];
   const dueCards = useMemo(
     () =>
@@ -1071,6 +1126,12 @@ export default function AppV5() {
     } finally {
       setStorageReady(true);
     }
+    AsyncStorage.getItem(LEVEL_BACKUP_STORAGE_KEY)
+      .then((raw) => {
+        const saved = raw ? (JSON.parse(raw) as LevelBackup) : null;
+        if (saved && Array.isArray(saved.layout)) setLevelBackup(saved);
+      })
+      .catch(() => {});
   }
 
   async function loadActivity() {
@@ -1128,8 +1189,10 @@ export default function AppV5() {
       ...current,
       languages: current.languages.map((language) => ({
         ...language,
+        // Card ids are unique, so cards are found in whichever deck holds
+        // them now: decks may have been organized while the lesson was paused.
         decks: language.decks.map((deck) =>
-          deck.id === deckId
+          deck.cards.some((card) => grades.has(card.id))
             ? {
                 ...deck,
                 cards: deck.cards.map((card) => {
@@ -1145,12 +1208,17 @@ export default function AppV5() {
 
   /** Adds words the learner picked in a lesson summary to the lesson's deck. */
   function addLessonWords(deckId: string, words: NewWord[]) {
-    setLibrary((current) => ({
+    setLibrary((current) => {
+      const exists = current.languages.some((language) =>
+        language.decks.some((deck) => deck.id === deckId),
+      );
+      const target = exists ? deckId : current.selectedDeckId;
+      return {
       ...current,
       languages: current.languages.map((language) => ({
         ...language,
         decks: language.decks.map((deck) => {
-          if (deck.id !== deckId) return deck;
+          if (deck.id !== target) return deck;
           const existing = new Set(deck.cards.map((card) => normalizeAnswer(card.term)));
           const fresh = words
             .filter((word) => !existing.has(normalizeAnswer(word.term)))
@@ -1166,7 +1234,8 @@ export default function AppV5() {
           return { ...deck, cards: [...fresh, ...deck.cards] };
         }),
       })),
-    }));
+      };
+    });
   }
 
   function toggleCardTranslation() {
@@ -1188,6 +1257,8 @@ export default function AppV5() {
   function selectLanguage(languageId: string) {
     const language = library.languages.find((item) => item.id === languageId);
     if (!language) return;
+    setOpenLevel(null);
+    setOrganizePlan(null);
 
     setLibrary((current) => ({
       ...current,
@@ -1540,12 +1611,14 @@ export default function AppV5() {
     setNotice(`Created the ${name} language folder.`);
   }
 
-  function addDeck() {
-    const name = newDeckName.trim();
+  /** New empty deck, in the given level (or the open one, if any). */
+  function addDeck(level?: CefrLevel, nameOverride?: string) {
+    const name = (nameOverride ?? newDeckName).trim();
     if (!name || !selectedLanguage) {
       setNotice('Choose a language and enter a deck name.');
       return;
     }
+    const deckLevel = level ?? (isCefrLevel(openLevel) ? openLevel : undefined);
 
     const deckId = createId('deck');
     setLibrary((current) => ({
@@ -1554,18 +1627,182 @@ export default function AppV5() {
         language.id === selectedLanguage.id
           ? {
               ...language,
-              decks: [...language.decks, { id: deckId, name, cards: [] }],
+              decks: [
+                ...language.decks,
+                { id: deckId, name, ...(deckLevel ? { level: deckLevel } : {}), cards: [] },
+              ],
             }
           : language,
       ),
       selectedDeckId: deckId,
     }));
-    setNewDeckName('');
-    setNotice(`Created the ${name} deck in ${selectedLanguage.name}.`);
+    if (deckLevel) setOpenLevel(deckLevel);
+    if (!nameOverride) setNewDeckName('');
+    setNotice(
+      `Created the ${name} deck${deckLevel ? ` in ${deckLevel}` : ''}. Add cards to it from Add cards.`,
+    );
   }
 
-  async function createDeckFromGoal() {
-    const goal = deckGoal.trim();
+  /** Moves the selected deck to another level (or back to "Not sorted"). */
+  function setSelectedDeckLevel(level: CefrLevel) {
+    if (!selectedDeck) return;
+    updateSelectedDeck(
+      (deck) => ({ ...deck, level }),
+      `Moved ${selectedDeck.name} to ${level}.`,
+    );
+    setOpenLevel(level);
+  }
+
+  /**
+   * Asks the AI to sort every card of the not-yet-levelled decks by level and
+   * theme, then shows the new layout as a preview. Nothing changes until the
+   * learner applies it; a failed batch aborts with the library untouched.
+   */
+  async function organizeIntoLevels() {
+    if (!selectedLanguage || !supabase || organizeBusy) return;
+    const unsorted = selectedLanguage.decks.filter((deck) => levelOf(deck) === 'unsorted');
+    const seen = new Set<string>();
+    const cardsToSort = unsorted
+      .flatMap((deck) => deck.cards)
+      .filter((card) => card.term.trim() && !seen.has(card.id) && seen.add(card.id));
+    if (!cardsToSort.length) {
+      setNotice('There are no cards to organize.');
+      return;
+    }
+
+    setOrganizeBusy(true);
+    try {
+      const assignments: CardAssignment[] = [];
+      for (let start = 0; start < cardsToSort.length; start += ORGANIZE_BATCH) {
+        setOrganizeProgress(
+          `Sorting cards ${Math.min(start + ORGANIZE_BATCH, cardsToSort.length)}/${cardsToSort.length}…`,
+        );
+        const batch = cardsToSort.slice(start, start + ORGANIZE_BATCH);
+        const sorted = await organizeCards({
+          learningLanguage: selectedLanguage.name,
+          nativeLanguage: library.motherTongue,
+          cards: batch.map((card) => ({
+            id: card.id,
+            term: card.term,
+            translation: card.translation,
+          })),
+          themes: LEVEL_THEMES,
+        });
+        for (const item of sorted) {
+          if (isCefrLevel(item.level)) {
+            assignments.push({ id: item.id, level: item.level, theme: item.theme });
+          }
+        }
+      }
+      const planned = planReorganization(
+        selectedLanguage.decks,
+        assignments,
+        () => createId('deck'),
+      );
+      setOrganizePlan({
+        languageId: selectedLanguage.id,
+        decks: planned,
+        sorted: assignments.length,
+      });
+      const missed = cardsToSort.length - assignments.length;
+      setNotice(
+        missed > 0
+          ? `Sorted ${assignments.length} of ${cardsToSort.length} cards; the other ${missed} stay in "Not sorted".`
+          : `Sorted all ${cardsToSort.length} cards. Check the new layout and apply it.`,
+      );
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? `Could not organize the cards: ${error.message}. Nothing was changed.`
+          : 'Could not organize the cards. Nothing was changed.',
+      );
+    } finally {
+      setOrganizeBusy(false);
+      setOrganizeProgress('');
+    }
+  }
+
+  function applyOrganizePlan() {
+    if (!organizePlan) return;
+    const language = library.languages.find((item) => item.id === organizePlan.languageId);
+    if (!language) return;
+
+    const backup: LevelBackup = {
+      languageId: language.id,
+      savedAt: new Date().toISOString(),
+      layout: captureLayout(language.decks),
+      decks: language.decks,
+    };
+    // Cards reviewed while the preview was open keep their newest state.
+    const latest = new Map(language.decks.flatMap((deck) => deck.cards).map((card) => [card.id, card]));
+    const decks = organizePlan.decks.map((deck) => ({
+      ...deck,
+      cards: deck.cards.map((card) => latest.get(card.id) ?? card),
+    })) as Deck[];
+    // Cards added while the preview was open stay in their deck if it is
+    // still there, else they wait in an unsorted "Added cards" deck.
+    const planned = new Set(decks.flatMap((deck) => deck.cards.map((card) => card.id)));
+    for (const deck of language.decks) {
+      for (const card of deck.cards) {
+        if (planned.has(card.id)) continue;
+        planned.add(card.id);
+        let target = decks.find((item) => item.id === deck.id);
+        if (!target) {
+          target = { id: createId('deck'), name: 'Added cards', cards: [] };
+          decks.push(target);
+        }
+        target.cards.push(card);
+      }
+    }
+    if (!decks.length) return;
+
+    AsyncStorage.setItem(LEVEL_BACKUP_STORAGE_KEY, JSON.stringify(backup)).catch(() => {});
+    setLevelBackup(backup);
+    setLibrary((current) => ({
+      ...current,
+      languages: current.languages.map((item) =>
+        item.id === language.id ? { ...item, decks } : item,
+      ),
+      selectedDeckId: decks.some((deck) => deck.id === current.selectedDeckId)
+        ? current.selectedDeckId
+        : decks[0].id,
+    }));
+    setOrganizePlan(null);
+    setOpenLevel(null);
+    setNotice(
+      `Sorted ${organizePlan.sorted} cards into levels. You can undo this from the level list.`,
+    );
+  }
+
+  function undoOrganize() {
+    const backup = levelBackup;
+    if (!backup) return;
+    const language = library.languages.find((item) => item.id === backup.languageId);
+    if (!language) return;
+    setConfirmRequest({
+      title: 'Undo organizing?',
+      message: `Your ${language.name} decks go back to how they were on ${new Date(backup.savedAt).toLocaleDateString()}. Every card keeps its current progress; decks you made since then are merged back.`,
+      confirmLabel: 'Undo',
+      onConfirm: () => {
+        setLibrary((current) => ({
+          ...current,
+          languages: current.languages.map((item) => {
+            if (item.id !== backup.languageId) return item;
+            const restored = restoreLayout(backup.layout, item.decks) as Deck[];
+            return { ...item, decks: restored.length ? restored : item.decks };
+          }),
+          selectedDeckId: backup.layout[0]?.id ?? current.selectedDeckId,
+        }));
+        AsyncStorage.removeItem(LEVEL_BACKUP_STORAGE_KEY).catch(() => {});
+        setLevelBackup(null);
+        setOpenLevel(null);
+        setNotice('Your decks are back to how they were before organizing.');
+      },
+    });
+  }
+
+  async function createDeckFromGoal(goalOverride?: string, level?: CefrLevel) {
+    const goal = (goalOverride ?? deckGoal).trim();
 
     if (!goal || !selectedLanguage) {
       setNotice('Choose a language and describe the deck goal first.');
@@ -1584,10 +1821,15 @@ export default function AppV5() {
         goal,
         nativeLanguage: library.motherTongue,
         learningLanguage: selectedLanguage.name,
-        minCards: 10,
-        maxCards: MAX_AI_CARDS_PER_REQUEST,
+        // A level deck starts with DECK_SIZE words; more can be added later.
+        minCards: level ? DECK_SIZE : 10,
+        maxCards: level ? DECK_SIZE : MAX_AI_CARDS_PER_REQUEST,
+        ...(level ? { level } : {}),
       });
-      const cardsToAdd: Flashcard[] = generatedDeck.cards.map((card) => ({
+      const generatedCards = level
+        ? generatedDeck.cards.slice(0, DECK_SIZE)
+        : generatedDeck.cards;
+      const cardsToAdd: Flashcard[] = generatedCards.map((card) => ({
         id: createId('ai-deck'),
         term: card.term,
         translation: card.translation,
@@ -1619,18 +1861,24 @@ export default function AppV5() {
                 ...language,
                 decks: [
                   ...language.decks,
-                  { id: deckId, name: deckName, cards: cardsToAdd },
+                  {
+                    id: deckId,
+                    name: deckName,
+                    ...(level ? { level } : {}),
+                    cards: cardsToAdd,
+                  },
                 ],
               }
             : language,
         ),
         selectedDeckId: deckId,
       }));
-      setDeckGoal('');
+      if (!goalOverride) setDeckGoal('');
+      if (level) setOpenLevel(level);
       setCardIndex(0);
       setScreen('library');
       setNotice(
-        `Created ${deckName} with ${cardsToAdd.length} cards in ${selectedLanguage.name}.`,
+        `Created ${deckName}${level ? ` (${level})` : ''} with ${cardsToAdd.length} cards in ${selectedLanguage.name}.`,
       );
     } catch (error) {
       setNotice(
@@ -2392,6 +2640,12 @@ export default function AppV5() {
   }
 
   function renderTargetSelector(title = 'Destination') {
+    // Levels that have decks, plus the open one so a new deck can go there.
+    const targetLevel: LevelKey =
+      openLevel ?? (selectedDeck ? levelOf(selectedDeck) : 'A1');
+    const targetLevels = decksByLevel(selectedLanguage?.decks ?? []).filter(
+      (group) => group.decks.length || group.level === targetLevel,
+    );
     return (
       <View style={styles.targetBlock}>
         <Text style={styles.sectionLabel}>{title}</Text>
@@ -2409,10 +2663,29 @@ export default function AppV5() {
           </View>
         </ScrollView>
 
+        <Text style={styles.label}>Level</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View style={styles.chipRow}>
+            {targetLevels.map((group) => (
+              <ChoiceChip
+                key={group.level}
+                active={group.level === targetLevel}
+                label={group.level === 'unsorted' ? 'Not sorted' : group.level}
+                onPress={() => {
+                  setOpenLevel(group.level);
+                  if (group.decks[0] && !group.decks.some((deck) => deck.id === library.selectedDeckId)) {
+                    selectDeck(group.decks[0].id);
+                  }
+                }}
+              />
+            ))}
+          </View>
+        </ScrollView>
+
         <Text style={styles.label}>Deck</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <View style={styles.chipRow}>
-            {(selectedLanguage?.decks ?? []).map((deck) => (
+            {(selectedLanguage?.decks ?? []).filter((deck) => levelOf(deck) === targetLevel).map((deck) => (
               <ChoiceChip
                 key={deck.id}
                 active={deck.id === library.selectedDeckId}
@@ -2427,14 +2700,16 @@ export default function AppV5() {
           <TextInput
             accessibilityLabel="New destination deck name"
             onChangeText={setNewDeckName}
-            placeholder="New deck name"
+            placeholder={
+              isCefrLevel(targetLevel) ? `New ${targetLevel} deck name` : 'New deck name'
+            }
             placeholderTextColor="#79838C"
             style={[styles.input, styles.inlineInput]}
             value={newDeckName}
           />
           <Pressable
             accessibilityRole="button"
-            onPress={addDeck}
+            onPress={() => addDeck(isCefrLevel(targetLevel) ? targetLevel : undefined)}
             style={styles.compactButton}
           >
             <Text style={styles.compactButtonText}>Add deck</Text>
@@ -2579,6 +2854,30 @@ export default function AppV5() {
           </View>
         </View>
 
+        {selectedLanguage ? (
+          <LevelLibrary
+            aiAvailable={Boolean(supabase)}
+            aiBusy={deckGoalLoading}
+            decks={selectedLanguage.decks}
+            languageName={selectedLanguage.name}
+            onApplyOrganize={applyOrganizePlan}
+            onCancelOrganize={() => setOrganizePlan(null)}
+            onCreateAiDeck={(level, topic) => void createDeckFromGoal(topic, level)}
+            onCreateDeck={(level, name) => addDeck(level, name)}
+            onOpenLevel={(level) => {
+              void Haptics.selectionAsync();
+              setOpenLevel(level);
+            }}
+            onOrganize={() => void organizeIntoLevels()}
+            onSelectDeck={selectDeck}
+            onUndoOrganize={undoOrganize}
+            openLevel={openLevel}
+            organize={organizeState}
+            selectedDeckId={library.selectedDeckId}
+            tileWidth={deckTileWidth}
+          />
+        ) : null}
+
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: showLibraryManagement }}
@@ -2655,55 +2954,24 @@ export default function AppV5() {
         <View style={[styles.panel, managementPanel]}>
           <View style={styles.panelHeader}>
             <View>
-              <Text style={styles.panelTitle}>{selectedLanguage?.name}</Text>
-              <Text style={styles.panelText}>Choose a deck to study.</Text>
+              <Text style={styles.panelTitle}>{selectedDeck?.name ?? 'Deck'}</Text>
+              <Text style={styles.panelText}>
+                {selectedDeck
+                  ? `${levelTitle(levelOf(selectedDeck))} · ${selectedDeck.cards.length} cards`
+                  : 'Choose a deck above.'}
+              </Text>
             </View>
           </View>
-          <View style={styles.deckGrid}>
-            {(selectedLanguage?.decks ?? []).map((deck) => (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{
-                  selected: deck.id === library.selectedDeckId,
-                }}
-                key={deck.id}
-                onPress={() => selectDeck(deck.id)}
-                style={[
-                  styles.deckTile,
-                  deckTileWidth,
-                  deck.id === library.selectedDeckId && styles.deckTileActive,
-                ]}
-              >
-                <View style={styles.deckTileRow}>
-                  <View style={styles.deckTileCopy}>
-                    <Text style={styles.deckName}>{deck.name}</Text>
-                    <Text style={styles.deckCount}>
-                      {deck.cards.length} cards
-                    </Text>
-                  </View>
-                  {deck.cards.length ? (
-                    <MasteryRing percent={deckMastery(deck.cards).percent} />
-                  ) : null}
-                </View>
-              </Pressable>
+          <Text style={styles.label}>Level</Text>
+          <View style={[styles.chipRow, { flexWrap: 'wrap' }]}>
+            {CEFR_LEVELS.map((level) => (
+              <ChoiceChip
+                key={level}
+                active={selectedDeck?.level === level}
+                label={level}
+                onPress={() => setSelectedDeckLevel(level)}
+              />
             ))}
-          </View>
-          <View style={styles.inlineForm}>
-            <TextInput
-              accessibilityLabel="New deck name"
-              onChangeText={setNewDeckName}
-              placeholder="New deck name"
-              placeholderTextColor="#79838C"
-              style={[styles.input, styles.inlineInput]}
-              value={newDeckName}
-            />
-            <Pressable
-              accessibilityRole="button"
-              onPress={addDeck}
-              style={styles.compactButton}
-            >
-              <Text style={styles.compactButtonText}>Add deck</Text>
-            </Pressable>
           </View>
           <Text style={styles.sectionLabel}>Selected deck settings</Text>
           <View style={styles.inlineForm}>
@@ -2730,50 +2998,6 @@ export default function AppV5() {
           />
         </View>
 
-        <View style={[styles.panel, managementPanel]}>
-          <View style={styles.panelHeader}>
-            <View>
-              <Text style={styles.panelTitle}>AI Deck Builder</Text>
-              <Text style={styles.panelText}>
-                Describe a goal and create a new deck with at least 10 cards.
-              </Text>
-            </View>
-            {deckGoalLoading ? <ActivityIndicator color="#1F5E59" /> : null}
-          </View>
-          <TextInput
-            accessibilityLabel="AI deck goal"
-            multiline
-            onChangeText={setDeckGoal}
-            placeholder="Example: clothing, hotel check-in, food market"
-            placeholderTextColor="#79838C"
-            style={[styles.input, styles.textArea]}
-            value={deckGoal}
-          />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{
-              disabled: deckGoalLoading || !deckGoal.trim() || !supabase,
-            }}
-            disabled={deckGoalLoading || !deckGoal.trim() || !supabase}
-            onPress={createDeckFromGoal}
-            style={[
-              styles.primaryButton,
-              (deckGoalLoading || !deckGoal.trim() || !supabase) &&
-                styles.disabled,
-            ]}
-          >
-            <Text style={styles.primaryButtonText}>
-              {deckGoalLoading
-                ? 'Creating deck...'
-                : `Create deck in ${selectedLanguage?.name}`}
-            </Text>
-          </Pressable>
-          {!supabase ? (
-            <Text style={styles.panelText}>
-              Supabase Edge Functions are required for AI deck creation.
-            </Text>
-          ) : null}
-        </View>
           </View>
         ) : null}
 

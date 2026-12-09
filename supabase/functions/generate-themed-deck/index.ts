@@ -19,7 +19,11 @@ type RequestBody = {
   learningLanguage: string;
   minCards?: number;
   maxCards?: number;
+  /** CEFR level of the deck; older apps send none. */
+  level?: string;
 };
+
+const CEFR = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 
 type GeneratedDeckResponse = {
   deckName: string;
@@ -83,6 +87,8 @@ Deno.serve(async (request) => {
       );
     }
 
+    const requestedLevel = String(body.level ?? '').toUpperCase();
+    const level = CEFR.includes(requestedLevel) ? requestedLevel : '';
     const minCards = Math.max(10, Math.min(body.minCards ?? 10, 20));
     const maxCards = Math.max(minCards, Math.min(body.maxCards ?? 12, 25));
 
@@ -103,10 +109,14 @@ Deno.serve(async (request) => {
                 `Create a new vocabulary deck for this goal: ${goal}\n` +
                 `Learning language: ${learningLanguage}.\n` +
                 `Translation language: ${nativeLanguage}.\n` +
-                `Return ${maxCards} useful beginner-to-intermediate cards, never fewer than ${minCards}.\n` +
+                (level
+                  ? `Return ${maxCards} cards for a learner at CEFR level ${level}, never fewer than ${minCards}: words and short phrases typically learned at ${level} (not easier, not harder), the most useful ones first.\n`
+                  : `Return ${maxCards} useful beginner-to-intermediate cards, never fewer than ${minCards}.\n`) +
                 'Use everyday words or short phrases that clearly belong to the goal.\n' +
                 'For each card, include an example sentence in the learning language and translate that full sentence into the translation language.\n' +
-                'Keep terms concise and avoid duplicates.',
+                (level ? `Keep the example sentences at ${level} too.\n` : '') +
+                'Keep terms concise and avoid duplicates.\n' +
+                'deckName: a short English topic name (1-3 words, e.g. "Food & drink"), without the level.',
             },
           ],
         },

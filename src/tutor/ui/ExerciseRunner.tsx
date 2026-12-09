@@ -133,7 +133,12 @@ export default function ExerciseRunner({
 
   // Fill-in-the-blank is answered by choosing the word; conjugation stays
   // typed, since producing the form is the point there.
-  const isChoice = item.type === 'multiple_choice' || item.type === 'cloze';
+  // Error correction is a choice of corrected sentences when the lesson
+  // provides them (lessons made earlier keep a typed answer).
+  const isChoice =
+    item.type === 'multiple_choice' ||
+    item.type === 'cloze' ||
+    (item.type === 'error_correction' && item.options.length >= 3);
   const isOrder = item.type === 'word_order';
   const answers = [item.answer, ...item.alternatives];
 

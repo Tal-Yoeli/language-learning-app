@@ -141,6 +141,8 @@ export async function generateThemedDeck(body: {
   learningLanguage: string;
   minCards?: number;
   maxCards?: number;
+  /** CEFR level the words should be at. */
+  level?: string;
 }) {
   const data = await invokeFunction<{
     deckName: string;
@@ -151,6 +153,19 @@ export async function generateThemedDeck(body: {
     deckName: data?.deckName ?? body.goal,
     cards: Array.isArray(data?.cards) ? data.cards : [],
   };
+}
+
+/** Sorts up to 80 existing cards into CEFR levels and themes. */
+export async function organizeCards(body: {
+  learningLanguage: string;
+  nativeLanguage: string;
+  cards: Array<{ id: string; term: string; translation: string }>;
+  themes: Record<string, string[]>;
+}) {
+  const data = await invokeFunction<{
+    cards: Array<{ id: string; level: string; theme: string }>;
+  }>('organize-cards', body, 'Organizing cards', 100_000);
+  return Array.isArray(data?.cards) ? data.cards : [];
 }
 
 export async function evaluateTranslationAnswer(body: {

@@ -32,6 +32,9 @@ verify_jwt = true
 [functions.tutor-turn]
 verify_jwt = true
 
+[functions.organize-cards]
+verify_jwt = true
+
 # Called only by the Database Webhook on profiles INSERT (configured in the
 # dashboard); Supabase signs that call itself.
 [functions.notify-signup]

@@ -50,6 +50,7 @@ import {
 } from '../src/tutor/state.ts';
 import {
   clozeOptions,
+  isRealisticMistake,
   scrambleTokens,
   targetCoverage,
   validateExercise,
@@ -1004,4 +1005,46 @@ test('the story result: all right on one’s own = achieved, half = partly', () 
   assert.equal(storyOverall([story({}), story({ tries: 2 }), story({ accepted: false })]), 'partly');
   assert.equal(storyOverall([story({ accepted: false }), story({ accepted: false }), story({})]), 'not_yet');
   assert.equal(storyOverall([attempt({ stage: 'practice' })]), 'skipped');
+});
+
+// ------------------------------------------- error correction as a choice
+
+test('an error correction must change one word, and offers sentences to choose from', () => {
+  const ok = validateExercise(
+    exercise({
+      type: 'error_correction',
+      prompt: 'Θα ήθελα ένας καφές.',
+      answer: 'Θα ήθελα έναν καφέ.',
+      options: ['Θα ήθελα ένας καφέ.', 'Θα ήθελα έναν καφέ.', 'Θα ήθελα ένας καφές.', 'Θα ήθελα ένα καφές.'],
+    }),
+    'x',
+  );
+  assert.ok(typeof ok === 'object');
+  assert.equal(ok.options[0], 'Θα ήθελα έναν καφέ.');
+  assert.equal(ok.options.length, 4);
+
+  // The case from the lesson: "πιος" is not a mistake in "από εδώ".
+  assert.equal(
+    typeof validateExercise(
+      exercise({ type: 'error_correction', prompt: 'Μπορούμε να μιλήσουμε πιος.', answer: 'Μπορούμε να μιλήσουμε από εδώ.' }),
+      'x',
+    ),
+    'string',
+  );
+  // Without enough options it stays a typed answer.
+  const typed = validateExercise(
+    exercise({ type: 'error_correction', prompt: 'Θα ήθελα έναν καφές.', answer: 'Θα ήθελα έναν καφέ.' }),
+    'x',
+  );
+  assert.ok(typeof typed === 'object' && typed.options.length === 0);
+});
+
+test('a realistic mistake is a wrong form of the right words, not a different sentence', () => {
+  assert.equal(isRealisticMistake('Θα ήθελα ένας καφές.', 'Θα ήθελα έναν καφέ.'), true, 'case error on article and noun');
+  assert.equal(isRealisticMistake('Η Άννα θέλω νερό.', 'Η Άννα θέλει νερό.'), true, 'wrong verb ending');
+  assert.equal(isRealisticMistake('Θέλω καφέ.', 'Θέλω έναν καφέ.'), true, 'missing article');
+  assert.equal(isRealisticMistake('Θέλει νερό η Άννα;', 'Η Άννα θέλει νερό;'), true, 'word order');
+  assert.equal(isRealisticMistake('Μπορούμε να μιλήσουμε πιος.', 'Μπορούμε να μιλήσουμε από εδώ.'), false, 'the lesson case');
+  assert.equal(isRealisticMistake('Θέλω τσάι.', 'Θέλω νερό.'), false, 'a different word');
+  assert.equal(isRealisticMistake('Θέλω νερό.', 'Θέλω νερό!'), false, 'no mistake at all');
 });
