@@ -42,6 +42,9 @@
   },
   "private": true,
   "overrides": {
-    "postcss": "8.5.34"
+    "postcss": "8.5.34",
+    "@expo/cli": {
+      "tar": "8.1.6"
+    }
   }
 }
