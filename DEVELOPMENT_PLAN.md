@@ -11,7 +11,7 @@ in the Phase 0 conversation on 2026-11-30; its requirements are summarised in
 | 1 — Lesson engine MVP | **Implemented and deployed** (2026-11-30); awaiting your test | ☑ (started 2026-11-30) |
 | 2 — Learner model & adaptivity | **Done** (2026-12-02/03; merged in PRs #4, #5). Migration still to apply | ☑ (started 2026-12-02) |
 | 3 — Progress tab & navigation | **Done** (2026-12-04; merged in PR #6) | ☑ (started 2026-12-04) |
-| 4 — Audio & AI tutor | **In progress** (2026-12-08): story stage done; dictation, speaking and AI chat to come | ☑ (started 2026-12-08) |
+| 4 — Audio & AI tutor | **In progress** (2026-12-09): story stage, library by level, error correction as a choice done; dictation, speaking and AI chat to come | ☑ (started 2026-12-08) |
 | 5 — Curriculum & personalisation | Not started | ☐ |
 | 6 — Multi-user readiness | Not started | ☐ |
 
@@ -731,6 +731,58 @@ Merge the app **before** redeploying `generate-lesson`. An app from before this
 change cannot open a lesson that has a story and no task, so the new function
 must not reach an old app.
 
+## 11b. Phase 4 — part 2: library by level, error correction as a choice (2026-12-09)
+
+Requested by the user after trying the story lessons.
+
+### What changed
+
+- **Error correction is a choice.** The learner picks the corrected sentence
+  from 4 versions instead of typing it. The generator must write one
+  realistic mistake in one word (wrong ending, article, case or form), and the
+  validator rejects a "mistake" that is really a different sentence
+  (`isRealisticMistake`; the reported case "πιος" vs "από εδώ" is a test).
+  Lessons made earlier keep the typed answer.
+- **Decks belong to a CEFR level.** `Deck.level` is optional and additive:
+  decks without it show as "Not sorted", older app versions keep the field
+  untouched. Today shows the library level first (A1 … C2 tiles with deck
+  count, words and mastery), then the decks of the opened level.
+- **New decks are made inside a level**: suggested topics per level (A1 food
+  & drink, professions, places, clothing…; A2 weather, feelings…), an empty
+  deck, or "AI: 20 words" at that level (`generate-themed-deck` with `level`).
+  Cards can still be added to any deck afterwards.
+- **Organize into levels** (for the existing library): the AI
+  (`organize-cards`, batches of 60) gives each card a level and theme;
+  `planReorganization` regroups the not-yet-levelled decks into decks of at
+  most 20, topping up an existing deck of the same theme first and merging
+  themes with fewer than 3 words into "More A1 words". Cards keep their ids
+  and review history; old deck ids are reused so lessons in progress stay
+  attached. A preview is shown first; applying saves a backup
+  (`language-learning/library/before-levels/v1`) and an **Undo** restores the
+  old decks with the cards' current progress. Cards the AI skips stay in
+  "Not sorted"; nothing is ever dropped.
+- Lesson grades now find cards by id in any deck, and lesson words fall back
+  to the selected deck if the lesson's deck is gone.
+- Manage library: the selected deck's level can be changed; the old AI deck
+  builder (decks without a level) was replaced by the level view.
+
+### Files
+
+`src/lib/deckLevels.ts` (new), `src/ui/LevelLibrary.tsx` (new),
+`supabase/functions/organize-cards/` (new), `src/AppV5.tsx`,
+`src/lib/aiFunctions.ts`, `src/tutor/validator.ts`,
+`src/tutor/ui/ExerciseRunner.tsx`, `supabase/functions/generate-lesson/`,
+`supabase/functions/generate-themed-deck/`, `supabase/config.toml`.
+
+### Tests
+
+178/178 (`tests/deckLevels.test.mts` new: grouping, suggestions, plan keeps
+every card once with history, 20-card limit, top-up, id reuse, undo). Checked
+in the browser with a stand-in AI reply: organize → preview → apply → undo,
+creating an empty level deck, phone (375px) and desktop layouts. Not checked:
+a real `organize-cards` call (needs deploy + sign-in) and an error-correction
+choice in a real lesson.
+
 ### Still to do in Phase 4
 
 Dictation, listening exercises in practice, speaking practice with
@@ -751,3 +803,4 @@ chat in the AI tab, and the TTS model check flagged in the July audit.
 | 2026-12-03 | 2 | Feedback round 3: keyboards for 11 languages with computer-key mapping, supported-language picker, cloze as word choice, rotating answer position, cross-deck weak-word review, splitting multi-form cards. |
 | 2026-12-04 | 3 | Progress tab (can-do map, skills, grammar, words, trends, mistakes, history), add-card kept via Today and deck list, Today next step, 166/166 tests. Tag `phase-2-final` before starting. |
 | 2026-12-08 | 4 | Lesson ends with a story to listen to and read, with comprehension questions (replaces the role-play); listening evidence. Tag `phase-3-final` before starting. |
+| 2026-12-09 | 4 | Library by CEFR level (level → deck), new decks per level (20 AI words), "Organize into levels" with preview, backup and undo; error correction as a choice with a realistic one-word mistake. Tag `phase-4a-final` before starting. |

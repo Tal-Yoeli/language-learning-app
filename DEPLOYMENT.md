@@ -138,6 +138,17 @@ npx supabase functions deploy evaluate-answer --project-ref gxawhrkctjhneasimoek
 npx supabase functions deploy tutor-turn --project-ref gxawhrkctjhneasimoek
 ```
 
+**Library by level (Phase 4, 2026-12-09).** `organize-cards` sorts existing
+cards into CEFR levels and themes for the "Organize into levels" button; it
+only classifies and never changes card text. `generate-themed-deck` accepts an
+optional `level` (older apps send none and get the old behaviour), so both can
+be deployed in any order relative to the app:
+
+```powershell
+npx supabase functions deploy organize-cards --project-ref gxawhrkctjhneasimoek
+npx supabase functions deploy generate-themed-deck --project-ref gxawhrkctjhneasimoek
+```
+
 Until they are deployed, the app still works: the lesson warm-up runs, the
 rest of a guided lesson shows a "could not be prepared" message with Retry,
 and Quick quiz is unaffected.
