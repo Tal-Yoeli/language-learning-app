@@ -40,5 +40,8 @@
     "build:ios": "expo export -p ios",
     "serve:web": "npx serve dist --single"
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "postcss": "8.5.34"
+  }
 }
