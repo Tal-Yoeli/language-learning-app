@@ -11,7 +11,7 @@ in the Phase 0 conversation on 2026-11-30; its requirements are summarised in
 | 1 — Lesson engine MVP | **Implemented and deployed** (2026-11-30); awaiting your test | ☑ (started 2026-11-30) |
 | 2 — Learner model & adaptivity | **Done** (2026-12-02/03; merged in PRs #4, #5). Migration still to apply | ☑ (started 2026-12-02) |
 | 3 — Progress tab & navigation | **Done** (2026-12-04; merged in PR #6) | ☑ (started 2026-12-04) |
-| 4 — Audio & AI tutor | **In progress** (2026-12-09): story stage, library by level, error correction as a choice done; dictation, speaking and AI chat to come | ☑ (started 2026-12-08) |
+| 4 — Audio & AI tutor | **In progress** (2026-12-09): story stage, library by level, error correction as a choice, stories by level done; dictation, speaking and AI chat to come | ☑ (started 2026-12-08) |
 | 5 — Curriculum & personalisation | Not started | ☐ |
 | 6 — Multi-user readiness | Not started | ☐ |
 
@@ -783,6 +783,43 @@ creating an empty level deck, phone (375px) and desktop layouts. Not checked:
 a real `organize-cards` call (needs deploy + sign-in) and an error-correction
 choice in a real lesson.
 
+## 11c. Phase 4 — part 3: clearer corrections, stories by level, word lookup (2026-12-11)
+
+User feedback after a real lesson: the grammar focus works well; an error
+correction ("Φέρε το, παρακαλώ" with four similar options) could not be
+decided; the story was too short; tapping a story word often gave no meaning.
+
+### What changed
+
+- **Error correction has context.** While answering, the card says one word
+  is wrong and shows the intended meaning (`translation`). The generator must
+  make that meaning precise enough to decide every option (who is addressed,
+  singular/plural, polite/familiar, gender, what "it" is) and name the kind of
+  word with the mistake in the instruction. The wrong sentence is no longer
+  read aloud before answering.
+- **Story length by level** (as the learner asked): A1 5-10 sentences; A2 one
+  paragraph (~90-130 words); B1/B2 two paragraphs (~160-280 words); C1/C2 a
+  short essay of 3-4 paragraphs (~280-420 words). Story lines carry
+  `paragraph` breaks; from A2 up the story reads as paragraphs, each with its
+  own listen and translation buttons (A1 keeps one sentence a line). Limits:
+  40 lines / 3,600 characters (was 14 / 1,100, which also cut stories short);
+  `synthesize-speech` now accepts 4,000 characters so the whole story plays.
+- **Tapping a word works far more often.** Glossaries now cover every word at
+  A1-A2 (small words included) and every but the most frequent words from B1;
+  expressions are also listed word by word. The new `src/tutor/gloss.ts`
+  lookup tries the exact form, a word inside an expression, the lemma, and
+  finally another form of the same word (νερού → νερό, shown as "a form
+  of …"), across the glossary and the lesson's deck words. Existing lessons
+  benefit from the smarter lookup too.
+
+### Tests
+
+184/184 (`tests/gloss.test.mts` new; story paragraph and length limits).
+Checked in the browser with a lesson built by the real planner and validator:
+error-correction context, A2 story in two paragraphs, paragraph translation,
+tapping an inflected word. Not checked: a lesson freshly written by the AI
+with the new rules (needs the functions deployed).
+
 ### Still to do in Phase 4
 
 Dictation, listening exercises in practice, speaking practice with
@@ -804,3 +841,4 @@ chat in the AI tab, and the TTS model check flagged in the July audit.
 | 2026-12-04 | 3 | Progress tab (can-do map, skills, grammar, words, trends, mistakes, history), add-card kept via Today and deck list, Today next step, 166/166 tests. Tag `phase-2-final` before starting. |
 | 2026-12-08 | 4 | Lesson ends with a story to listen to and read, with comprehension questions (replaces the role-play); listening evidence. Tag `phase-3-final` before starting. |
 | 2026-12-09 | 4 | Library by CEFR level (level → deck), new decks per level (20 AI words), "Organize into levels" with preview, backup and undo; error correction as a choice with a realistic one-word mistake. Tag `phase-4a-final` before starting. |
+| 2026-12-11 | 4 | Error corrections show the intended meaning; story length by level with paragraphs; word lookup by form, expression, lemma and stem; voice limit 4,000 characters. Tag `phase-4b-final` before starting. |

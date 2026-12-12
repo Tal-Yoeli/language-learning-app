@@ -314,7 +314,25 @@ export default function ExerciseRunner({
         {item.prompt ? (
           <Text style={[local.prompt, rtlStyle(item.prompt)]}>{item.prompt}</Text>
         ) : null}
-        {onPlay && item.type !== 'translate' && item.prompt && stage !== 'warmup' ? (
+        {/* Without the intended meaning an error correction is guesswork
+            ("Φέρε το" is fine for one person, wrong for two). */}
+        {item.type === 'error_correction' && answering ? (
+          <View style={local.context}>
+            <Text style={local.contextLabel}>
+              {translation ? 'One word is wrong. The sentence should mean:' : 'One word in this sentence is wrong.'}
+            </Text>
+            {translation ? (
+              <Text style={[local.contextText, rtlStyle(translation)]}>{translation}</Text>
+            ) : null}
+          </View>
+        ) : null}
+        {/* The wrong sentence of an error correction is not read aloud
+            before answering: hearing the mistake would teach it. */}
+        {onPlay &&
+        item.type !== 'translate' &&
+        item.prompt &&
+        stage !== 'warmup' &&
+        !(item.type === 'error_correction' && answering) ? (
           <Pressable
             accessibilityLabel="Listen to the sentence"
             accessibilityRole="button"
@@ -599,6 +617,15 @@ const local = StyleSheet.create({
   prompt: { color: '#FFFFFF', fontSize: 26, fontWeight: '900', lineHeight: 34 },
   listen: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start' },
   listenText: { color: colors.nightText, fontSize: 14, fontWeight: '800' },
+  context: {
+    borderLeftColor: colors.nightText,
+    borderLeftWidth: 3,
+    gap: 4,
+    paddingLeft: 10,
+    paddingVertical: 2,
+  },
+  contextLabel: { color: colors.nightText, fontSize: 13, fontWeight: '800' },
+  contextText: { color: '#FFFFFF', fontSize: 17, fontWeight: '700', lineHeight: 24 },
   options: { gap: 9 },
   option: {
     minHeight: 50,

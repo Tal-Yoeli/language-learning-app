@@ -137,7 +137,13 @@ export type Exercise = {
   targetWord: string;
 };
 
-export type DialogueLine = { speaker: string; text: string; translation: string };
+export type DialogueLine = {
+  speaker: string;
+  text: string;
+  translation: string;
+  /** Story lines only: this sentence starts a new paragraph. */
+  paragraph?: boolean;
+};
 
 export type GlossEntry = {
   form: string;

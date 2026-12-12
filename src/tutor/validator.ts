@@ -32,13 +32,15 @@ export const LIMITS = {
   maxQuestions: 5,
   minPractice: 3,
   maxPractice: 12,
-  maxGlossary: 80,
+  /** Glossaries cover (nearly) every word, so long stories need many. */
+  maxGlossary: 250,
   maxNewWords: 6,
   maxCriteria: 4,
   minStoryLines: 4,
-  maxStoryLines: 14,
-  /** Kept under the voice function's 1,200-character limit with margin. */
-  maxStoryChars: 1100,
+  /** A C1 story is a short essay of several paragraphs, one sentence a line. */
+  maxStoryLines: 40,
+  /** Kept under the voice function's 4,000-character limit with margin. */
+  maxStoryChars: 3600,
   maxStoryQuestions: 4,
 };
 
@@ -579,7 +581,13 @@ function parseStory(raw: unknown, issues: string[]): LessonInput | null {
     if (!text) continue;
     if (total + text.length > LIMITS.maxStoryChars || lines.length >= LIMITS.maxStoryLines) break;
     total += text.length + 1;
-    lines.push({ speaker: '', text, translation: str(item.translation, LIMITS.maxLineChars) });
+    lines.push({
+      speaker: '',
+      text,
+      translation: str(item.translation, LIMITS.maxLineChars),
+      // The first line always starts the story; mark only later breaks.
+      ...(lines.length && item.paragraphStart === true ? { paragraph: true } : {}),
+    });
   }
   if (lines.length < LIMITS.minStoryLines) {
     issues.push('story is too short');

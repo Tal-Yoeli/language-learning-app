@@ -1,6 +1,7 @@
 import {
   arrayOf,
   BadRequest,
+  BOOLEAN,
   clean,
   cleanLevel,
   cleanList,
@@ -75,7 +76,7 @@ const lessonSchema = objectSchema({
   // AI role-play, which did not work well as a lesson ending).
   story: objectSchema({
     title: STRING,
-    lines: arrayOf(objectSchema({ text: STRING, translation: STRING })),
+    lines: arrayOf(objectSchema({ text: STRING, translation: STRING, paragraphStart: BOOLEAN })),
     glossary: arrayOf(
       objectSchema({ form: STRING, lemma: STRING, translation: STRING, note: STRING }),
     ),
@@ -98,6 +99,23 @@ const lessonSchema = objectSchema({
   ),
 });
 
+/** How long the closing story is at each level (agreed with the learner). */
+const STORY_LENGTH: Record<string, string> = {
+  A1: '5-10 short sentences in one paragraph (about 50-80 words, at most 700 characters)',
+  A2: 'one full paragraph of 8-12 sentences (about 90-130 words, at most 1100 characters)',
+  B1: 'two paragraphs, 12-18 sentences in all (about 160-220 words, at most 1700 characters)',
+  B2: 'two paragraphs, 14-20 sentences in all (about 200-280 words, at most 2100 characters)',
+  C1: 'a short essay of 3-4 paragraphs with an opening, development and conclusion (about 280-380 words, at most 2900 characters)',
+  C2: 'a short essay of 3-4 paragraphs with an opening, development and conclusion (about 320-420 words, at most 3300 characters)',
+};
+
+/** Which words get a glossary entry, so tapping a word nearly always works. */
+function glossaryRule(level: string) {
+  return level === 'A1' || level === 'A2'
+    ? 'one entry for EVERY distinct word, small words included (articles, pronouns, prepositions, particles, conjunctions); for an expression of several words add the expression AND each word on its own'
+    : 'one entry for every distinct word except the ~200 most frequent words of the language (keep any frequent word used in an unusual sense); for an expression of several words add the expression AND each word on its own';
+}
+
 function system(learning: string, mother: string, level: string, count: number) {
   return [
     `You are an experienced teacher of ${learning} writing ONE short lesson for an adult learner at CEFR ${level} whose mother tongue is ${mother}.`,
@@ -111,7 +129,7 @@ function system(learning: string, mother: string, level: string, count: number) 
     'objective: one sentence starting the equivalent of "By the end of this lesson you will be able to".',
     '',
     'input: comprehensible reading. For a roleplay goal write a dialogue of 6-10 short lines between two named speakers in the goal situation; for a writing goal write a short story or text of 5-8 sentences (one sentence per line, speaker empty). At least 90% of words must be target words, known words or extremely common words for the level. Give each line a natural translation.',
-    'input.glossary: one entry for EVERY distinct content word and short expression in the text, with form EXACTLY as it appears in the text (same accents and case), its dictionary lemma, translation, and a short grammar note when useful (e.g. case or tense) or empty.',
+    `input.glossary: ${glossaryRule(level)}. form EXACTLY as it appears in the text (same accents, same inflection), its dictionary lemma, translation, and a short grammar note when useful (e.g. case or tense) or empty.`,
     'input.questions: 2-3 comprehension multiple-choice questions about the text, written in the learning language at the learner\'s level, each with 4 options and the answer copied exactly from the options.',
     '',
     'focus: ONE grammar point from the plan, illustrated by the text. Practical explanation of at most 120 words, with 3-4 short examples (with translations). grammarId is the id from the plan.',
@@ -123,11 +141,12 @@ function system(learning: string, mother: string, level: string, count: number) 
     '- word_order: answer = a correct sentence of 4-8 words; options = exactly the same words, shuffled.',
     `- translate: prompt = a sentence in ${mother}; answer = its natural ${learning} translation; alternatives = other correct translations.`,
     '- error_correction: answer = a short, natural, correct target-language sentence. prompt = the SAME sentence with exactly one typical learner mistake in ONE word related to the grammar point (wrong ending, article, case or form — never a different or invented word, never a changed meaning). options = 4 full sentences: the correct one plus 3 that still contain a mistake (the original one, or another plausible mistake in the same word); every option must differ from the correct sentence only in that one word.',
+    `  The learner must be able to tell which option is right WITHOUT guessing: translation = the ${mother} meaning of the correct sentence, precise enough to decide every choice (who speaks to whom, singular or plural, polite or familiar, masculine/feminine/neuter, what "it" refers to, time). instruction (in ${mother}) = one short sentence saying which kind of word has the mistake and the situation, e.g. "There is a mistake in the verb: you are asking two friends to bring the book." The prompt sentence itself must really be wrong for that meaning, and exactly one option may fit it.`,
     'Hints: a hint points to the rule or the kind of word needed (e.g. which case follows the verb, which person the ending must show, what the speaker wants to say). A hint must NEVER contain the answer, any word of the answer in any form, its first letter(s), its length, its sound, or a translation of the missing word. If no such hint is possible, leave it empty.',
     'Multiple choice: put the correct option in a random position, not always first; distractors must be plausible for a learner at this level.',
     `For every exercise: instruction (short, in ${mother}); hint as described above; explanation of why the answer is right; translation = ${mother} meaning of the complete correct sentence; grammarId from the plan or empty; targetWord = the target word practised or empty. Unused fields are empty strings or empty arrays.`,
     '',
-    `story: a short, engaging story connected to the lesson goal and its situation (a different episode from the reading text, e.g. what happened next or to someone else), meant to be listened to and read. 8-12 short sentences, one per line, at or slightly below the level, AT MOST 900 characters in total, using the target words and the lesson grammar point naturally; a title; a natural ${mother} translation for each line; a glossary entry for every content word with form EXACTLY as in the story; and exactly 3 comprehension multiple-choice questions in ${learning} about the story (4 options, answer copied exactly from the options, correct option in a random position), each with a short explanation in ${mother}.`,
+    `story: an engaging story connected to the lesson goal and its situation (a different episode from the reading text, e.g. what happened next or to someone else), meant to be listened to and read. Length at ${level}: ${STORY_LENGTH[level] ?? STORY_LENGTH.A1} — reach the full length, do not write less. One sentence per line; paragraphStart = true on the first sentence of each new paragraph after the first, false otherwise. At or slightly below the level, using the target words and the lesson grammar point naturally; a title; a natural ${mother} translation for each line; story.glossary: ${glossaryRule(level)}, form EXACTLY as in the story; and exactly 3 comprehension multiple-choice questions in ${learning} about the story (4 options, answer copied exactly from the options, correct option in a random position), each with a short explanation in ${mother}.`,
     '',
     'newWords: 2-4 useful words or expressions that appear in the reading text or the story but are not target or known words, with an example sentence and its translation.',
   ].join('\n');

@@ -149,6 +149,17 @@ npx supabase functions deploy organize-cards --project-ref gxawhrkctjhneasimoek
 npx supabase functions deploy generate-themed-deck --project-ref gxawhrkctjhneasimoek
 ```
 
+**Longer stories (Phase 4, 2026-12-11).** `generate-lesson` writes stories
+sized by level (up to a C1/C2 short essay) and `synthesize-speech` accepts up
+to 4,000 characters so a whole story plays in one go. Older apps cut a long
+story at 1,100 characters but still work, so the order does not matter; merge
+the app first for the full effect.
+
+```powershell
+npx supabase functions deploy generate-lesson --project-ref gxawhrkctjhneasimoek
+npx supabase functions deploy synthesize-speech --project-ref gxawhrkctjhneasimoek
+```
+
 Until they are deployed, the app still works: the lesson warm-up runs, the
 rest of a guided lesson shows a "could not be prepared" message with Retry,
 and Quick quiz is unaffected.

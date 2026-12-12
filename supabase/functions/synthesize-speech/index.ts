@@ -76,7 +76,9 @@ Deno.serve(async (request) => {
       );
     }
 
-    if (text.length > 1200) {
+    // OpenAI speech accepts 4,096 characters; whole lesson stories (up to a
+    // C1 short essay) are played in one go.
+    if (text.length > 4000) {
       await releaseAiReservation(quota);
       settled = true;
       return jsonResponse({ error: 'Speech text is too long.' }, 400, request);

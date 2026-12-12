@@ -979,11 +979,26 @@ test('a story that is too short or has no usable question does not count', () =>
 });
 
 test('a story is cut to fit the voice limit, never past it', () => {
-  const long = Array.from({ length: 30 }, (_, i) => ({ text: `Πρόταση νούμερο ${i} για την ιστορία μας σήμερα.`, translation: '' }));
+  const long = Array.from({ length: 90 }, (_, i) => ({ text: `Πρόταση νούμερο ${i} για την ιστορία μας σήμερα.`, translation: '' }));
   const story = validateLessonContent(withStory(storyRaw({ lines: long })), []).content!.story!;
   const chars = story.lines.reduce((sum, line) => sum + line.text.length + 1, 0);
-  assert.ok(chars <= 1101, `${chars} characters`);
-  assert.ok(story.lines.length <= 14);
+  assert.ok(chars <= 3601, `${chars} characters`);
+  assert.ok(story.lines.length <= 40);
+});
+
+test('a long story keeps its paragraphs, and a C1 essay length fits', () => {
+  const essay = Array.from({ length: 32 }, (_, i) => ({
+    text: `Η πρόταση ${i} λέει κάτι για τη ζωή στην πόλη.`,
+    translation: '',
+    paragraphStart: i === 0 || i === 10 || i === 21,
+  }));
+  const story = validateLessonContent(withStory(storyRaw({ lines: essay })), []).content!.story!;
+  assert.equal(story.lines.length, 32, 'about 300 words are not cut');
+  assert.deepEqual(
+    story.lines.flatMap((line, index) => (line.paragraph ? [index] : [])),
+    [10, 21],
+    'the first line needs no mark',
+  );
 });
 
 test('story guidance in the wrong language is removed like any other', () => {

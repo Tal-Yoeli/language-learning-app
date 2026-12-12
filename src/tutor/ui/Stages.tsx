@@ -46,14 +46,19 @@ import {
   styles as kit,
   Title,
 } from './kit';
+import { buildGlossIndex, lookupGloss, stripToken } from '../gloss';
 import TargetTextInput from './TargetTextInput';
 
 // ------------------------------------------------------------------ reading
 
-type Gloss = { form: string; lemma: string; translation: string; note: string };
-
-function stripToken(token: string) {
-  return token.replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '');
+/** Splits stories into paragraphs: a line marked `paragraph` starts one. */
+function paragraphsOf(lines: LessonContent['input']['lines']) {
+  const groups: number[][] = [];
+  lines.forEach((line, index) => {
+    if (!groups.length || line.paragraph) groups.push([]);
+    groups[groups.length - 1].push(index);
+  });
+  return groups;
 }
 
 export function ReadingView({
@@ -84,32 +89,79 @@ export function ReadingView({
   const wholeText = input.lines.map((line) => line.text).join(' ');
   const [selected, setSelected] = useState<{ line: number; token: number } | null>(null);
 
-  // Glossary first; deck cards as a fallback so known words can be checked too.
-  const glossIndex = useMemo(() => {
-    const index = new Map<string, Gloss>();
-    for (const word of lesson.targetWords) {
-      index.set(normalizeAnswer(word.term), {
-        form: word.term,
-        lemma: word.term,
-        translation: word.translation,
-        note: 'From your deck',
-      });
-    }
-    for (const entry of input.glossary as GlossEntry[]) {
-      index.set(normalizeAnswer(entry.form), entry);
-    }
-    return index;
-  }, [input.glossary, lesson.targetWords]);
+  const [shownParagraphs, setShownParagraphs] = useState<number[]>([]);
+  // From A2 up a story reads as paragraphs (A1 keeps one sentence a line,
+  // each with its own translation); reading texts and dialogues stay lines.
+  const paragraphs = useMemo(() => paragraphsOf(input.lines), [input.lines]);
+  const asParagraphs =
+    story && (lesson.level !== 'A1' || input.lines.some((line) => line.paragraph));
+
+  // Glossary first, then deck words, so known words can be checked too.
+  const glossIndex = useMemo(
+    () =>
+      buildGlossIndex([
+        ...(input.glossary as GlossEntry[]),
+        ...lesson.targetWords.map((word) => ({
+          form: word.term,
+          lemma: word.term,
+          translation: word.translation,
+          note: 'From your deck',
+        })),
+      ]),
+    [input.glossary, lesson.targetWords],
+  );
 
   const selectedGloss = (() => {
     if (!selected) return null;
-    const token = input.lines[selected.line]?.text.split(/\s+/)[selected.token] ?? '';
-    const clean = stripToken(token);
-    return {
-      word: clean,
-      gloss: glossIndex.get(normalizeAnswer(clean)) ?? null,
-    };
+    const token = input.lines[selected.line]?.text.split(/\s+/).filter(Boolean)[selected.token] ?? '';
+    return { word: stripToken(token), match: lookupGloss(glossIndex, token) };
   })();
+
+  const toggle = (list: number[], value: number) =>
+    list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+
+  const renderTokens = (lineIndex: number) => {
+    const tokens = input.lines[lineIndex].text.split(/\s+/).filter(Boolean);
+    return tokens.map((token, tokenIndex) => {
+      const active = selected?.line === lineIndex && selected.token === tokenIndex;
+      return (
+        <Fragment key={`${lineIndex}-${tokenIndex}`}>
+          <Text
+            accessibilityRole="button"
+            onPress={() => setSelected(active ? null : { line: lineIndex, token: tokenIndex })}
+            style={active ? local.tokenActive : undefined}
+          >
+            {token}
+          </Text>
+          {tokenIndex < tokens.length - 1 ? ' ' : ''}
+        </Fragment>
+      );
+    });
+  };
+
+  const glossBox = () => {
+    if (!selectedGloss) return null;
+    const entry = selectedGloss.match?.entry;
+    const base = entry?.lemma || entry?.form || '';
+    const showBase = entry && normalizeAnswer(base) !== normalizeAnswer(selectedGloss.word);
+    return (
+      <View style={local.gloss}>
+        <Text style={local.glossWord}>
+          {selectedGloss.word}
+          {showBase ? `  ·  ${selectedGloss.match?.approximate ? 'a form of ' : ''}${base}` : ''}
+        </Text>
+        <Text style={[local.glossTranslation, rtlStyle(entry?.translation ?? '')]}>
+          {entry?.translation ??
+            (asParagraphs
+              ? 'No gloss for this word — reveal the paragraph translation.'
+              : 'No gloss for this word — reveal the line translation.')}
+        </Text>
+        {entry?.note ? (
+          <Text style={[local.glossNote, rtlStyle(entry.note)]}>{entry.note}</Text>
+        ) : null}
+      </View>
+    );
+  };
 
   return (
     <View style={local.stack}>
@@ -151,9 +203,68 @@ export function ReadingView({
           <Body muted>Tap any word for its meaning. Try to understand before revealing a translation.</Body>
         )}
 
-        {(textShown ? input.lines : []).map((line, lineIndex) => {
+        {textShown && asParagraphs
+          ? paragraphs.map((lineIndexes, paragraphIndex) => {
+              const open = showAll || shownParagraphs.includes(paragraphIndex);
+              const text = lineIndexes.map((index) => input.lines[index].text).join(' ');
+              const translation = lineIndexes
+                .map((index) => input.lines[index].translation)
+                .filter(Boolean)
+                .join(' ');
+              return (
+                <View key={paragraphIndex} style={local.line}>
+                  <View style={local.lineHead}>
+                    <Text style={local.speaker}>
+                      {paragraphs.length > 1 ? `Paragraph ${paragraphIndex + 1}` : ''}
+                    </Text>
+                    <Row>
+                      <Pressable
+                        accessibilityLabel="Listen to this paragraph"
+                        accessibilityRole="button"
+                        hitSlop={8}
+                        onPress={() => onPlay(text)}
+                      >
+                        {speakingText === text ? (
+                          <ActivityIndicator color={colors.teal} size="small" />
+                        ) : (
+                          <Volume2 color={colors.teal} size={19} />
+                        )}
+                      </Pressable>
+                      <Pressable
+                        accessibilityLabel={open ? 'Hide translation' : 'Show translation'}
+                        accessibilityRole="button"
+                        hitSlop={8}
+                        onPress={() =>
+                          setShownParagraphs((current) => toggle(current, paragraphIndex))
+                        }
+                      >
+                        {open ? (
+                          <EyeOff color={colors.muted} size={19} />
+                        ) : (
+                          <Eye color={colors.muted} size={19} />
+                        )}
+                      </Pressable>
+                    </Row>
+                  </View>
+                  <Text style={[local.lineText, rtlStyle(text)]}>
+                    {lineIndexes.map((lineIndex, position) => (
+                      <Fragment key={lineIndex}>
+                        {renderTokens(lineIndex)}
+                        {position < lineIndexes.length - 1 ? ' ' : ''}
+                      </Fragment>
+                    ))}
+                  </Text>
+                  {selected && lineIndexes.includes(selected.line) ? glossBox() : null}
+                  {open && translation ? (
+                    <Text style={[local.translation, rtlStyle(translation)]}>{translation}</Text>
+                  ) : null}
+                </View>
+              );
+            })
+          : null}
+
+        {(textShown && !asParagraphs ? input.lines : []).map((line, lineIndex) => {
           const open = showAll || shownLines.includes(lineIndex);
-          const tokens = line.text.split(/\s+/).filter(Boolean);
           return (
             <View key={lineIndex} style={local.line}>
               <View style={local.lineHead}>
@@ -175,13 +286,7 @@ export function ReadingView({
                     accessibilityLabel={open ? 'Hide translation' : 'Show translation'}
                     accessibilityRole="button"
                     hitSlop={8}
-                    onPress={() =>
-                      setShownLines((current) =>
-                        current.includes(lineIndex)
-                          ? current.filter((i) => i !== lineIndex)
-                          : [...current, lineIndex],
-                      )
-                    }
+                    onPress={() => setShownLines((current) => toggle(current, lineIndex))}
                   >
                     {open ? (
                       <EyeOff color={colors.muted} size={19} />
@@ -191,45 +296,8 @@ export function ReadingView({
                   </Pressable>
                 </Row>
               </View>
-              <Text style={[local.lineText, rtlStyle(line.text)]}>
-                {tokens.map((token, tokenIndex) => {
-                  const active =
-                    selected?.line === lineIndex && selected.token === tokenIndex;
-                  return (
-                    <Fragment key={tokenIndex}>
-                      <Text
-                        accessibilityRole="button"
-                        onPress={() =>
-                          setSelected(active ? null : { line: lineIndex, token: tokenIndex })
-                        }
-                        style={active ? local.tokenActive : undefined}
-                      >
-                        {token}
-                      </Text>
-                      {tokenIndex < tokens.length - 1 ? ' ' : ''}
-                    </Fragment>
-                  );
-                })}
-              </Text>
-              {selected?.line === lineIndex && selectedGloss ? (
-                <View style={local.gloss}>
-                  <Text style={local.glossWord}>
-                    {selectedGloss.word}
-                    {selectedGloss.gloss?.lemma &&
-                    normalizeAnswer(selectedGloss.gloss.lemma) !== normalizeAnswer(selectedGloss.word)
-                      ? `  ·  ${selectedGloss.gloss.lemma}`
-                      : ''}
-                  </Text>
-                  <Text style={[local.glossTranslation, rtlStyle(selectedGloss.gloss?.translation ?? '')]}>
-                    {selectedGloss.gloss?.translation ?? 'No gloss for this word — reveal the line translation.'}
-                  </Text>
-                  {selectedGloss.gloss?.note ? (
-                    <Text style={[local.glossNote, rtlStyle(selectedGloss.gloss.note)]}>
-                      {selectedGloss.gloss.note}
-                    </Text>
-                  ) : null}
-                </View>
-              ) : null}
+              <Text style={[local.lineText, rtlStyle(line.text)]}>{renderTokens(lineIndex)}</Text>
+              {selected?.line === lineIndex ? glossBox() : null}
               {open && line.translation ? (
                 <Text style={[local.translation, rtlStyle(line.translation)]}>{line.translation}</Text>
               ) : null}
